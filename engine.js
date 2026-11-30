@@ -428,7 +428,7 @@ var Engine = (function () {
   /* ================= レシートの読み取り ================= */
   // 全角を半角に、よくある読み違いを直す
   function normText(s) {
-    return String(s || '').normalize('NFKC').replace(/[‐－―ー−]/g, (c) => (c === 'ー' ? c : '-')).replace(/[￥\\]/g, '¥').replace(/\r/g, '')
+    return String(s || '').normalize('NFKC').replace(/[‐－―ー−]/g, (c) => (c === 'ー' ? c : '-')).replace(/[￥\\]/g, '¥').replace(/\r/g, '').replace(/\s*[↓↑→←⇩⬇]+\s*$/gm, '')
       // 文字認識のよくある読み違い：「¥」→「半・Y・羊」、「2,715」→「2.715」「2, 715」、数字の中の O・l
       .replace(/(^|[\s:：])[半羊Y](?=\s*\d)/g, '$1¥')
       .replace(/(\d)\s*[.,]\s*(\d{3})(?!\d)/g, '$1,$2')
@@ -504,7 +504,7 @@ var Engine = (function () {
     return Object.keys(cands).map((k) => cands[k]).sort((a, b) => b.score - a.score || b.value - a.value).slice(0, 6);
   }
   // 品目の行ではないもの（店の案内・支払い・税の内訳など）
-  const SKIP = /(まとめ売り\s*\d+\s*個以上|\d+\s*個以上\s*1\s*個|合計|小計|総計|お買上|お買い上げ|お預|預り|預かり|釣|おつり|お釣|消費税|税額|税抜|税込|内税|外税|課税|税率\s*\d|\d+(?:\.\d)?%\s*対象|対象額|対象割引|[都道府県].*[市区町村郡]|[市区町村].*\d+-\d+|ポイント|点数|クレジット|電子マネー|PayPay|nanaco|WAON|Suica|残高|支払|現金|領収|レジ(?!袋)|担当|TEL|電話|☎|No[.\-:：]|伝票|会員|ありがとう|株式会社|〒|登録番号|値引前|お取替|返品|保管|募集|アプリ|検索|通販|ご案内|発行者|取引|店内|持帰|テイクアウト|^[-=*_~\s]+$)/i;
+  const SKIP = /(の商品です|^[A-ZＡ-Ｚ]\s*[:：]\s*\d+\s*個|^(?:数\s*量|単\s*価|売\s*上)(?:\s|$)|様\s*$|[X*＊×]{4,}\d{2,4}|通番|まとめ売り\s*\d+\s*個以上|\d+\s*個以上\s*1\s*個|合計|小計|総計|お買上|お買い上げ|お預|預り|預かり|釣|おつり|お釣|消費税|税額|税抜|税込|内税|外税|課税|税率\s*\d|\d+(?:\.\d)?%\s*対象|対象額|対象割引|[都道府県].*[市区町村郡]|[市区町村].*\d+-\d+|ポイント|点数|クレジット|電子マネー|PayPay|nanaco|WAON|Suica|残高|支払|現金|領収|レジ(?!袋)|担当|TEL|電話|☎|No[.\-:：]|伝票|会員|ありがとう|株式会社|〒|登録番号|値引前|お取替|返品|保管|募集|アプリ|検索|通販|ご案内|発行者|取引|店内|持帰|テイクアウト|^[-=*_~\s]+$)/i;
   // 「品名 … 金額」の金額の部分。金額の前の「*」「※」（軽減税率の印）や、後ろの「※」「外」「J」などの印も受け付ける
   const PRICE = /[*※＊]?\s*(-?\s*¥?\s*\d{1,3}(?:,\d{3})+|-?\s*¥?\s*\d{1,6})\s*円?\s*([※*＊軽外内JＪ]|\(軽\)|\(8%\)|\(10%\))?\s*$/;
   // 数量の行：「(¥154 X 3個)」「(@100 × 2個)」「(2個¥100 × 1組)」「¥130 2個 ¥260」
@@ -516,7 +516,7 @@ var Engine = (function () {
   const REDUCED = /([※*＊]|\(軽|（軽|\(8%\)|軽減)/;
   // 品目ではない行：電話番号・店名・住所・登録番号・レシート番号など（読み違いも含めて広く見る）
   const PHONE = /(?:^|[^\d])\(?0\d{1,4}\)?\s*[-‐ー－−~〜.\s]\s*\d{1,4}\s*[-‐ー－−~〜.\s]\s*\d{3,4}(?!\d)/;
-  const NOT_ITEM = /(TEL|Te[l1]|ＴＥＬ|℡|☎|☏|電話|FAX|ファックス|フリーダイヤル|お問い?合わせ|店\s*$|店\s*[:：(（No№#]|店舗|本店|支店|営業所|〒|丁目|\d+-\d+-\d+|番地|[都道府県].*[市区町村]|[市区町村郡].*\d|T\d{13}|登録番号|事業者|No[.\-:：]|№|レシート|伝票|取引|担当|責[:：]|レジ(?!袋)|POS|会員|カード番号|残高|ポイント|有効期限|URL|www\.|https?:|\.co|\.jp|@)/i;
+  const NOT_ITEM = /(通番|様\s*$|[X*＊×]{4,}\d{2,4}|TEL|Te[l1]|ＴＥＬ|℡|☎|☏|電話|FAX|ファックス|フリーダイヤル|お問い?合わせ|店\s*$|店\s*[:：(（No№#]|店舗|本店|支店|営業所|〒|丁目|\d+-\d+-\d+|番地|[都道府県].*[市区町村]|[市区町村郡].*\d|T\d{13}|登録番号|事業者|No[.\-:：]|№|レシート|伝票|取引|担当|責[:：]|レジ(?!袋)|POS|会員|カード番号|残高|ポイント|有効期限|URL|www\.|https?:|\.co|\.jp|[\w.-]+@[\w-]+\.[\w.]+)/i;
   const notItem = (l, store) => PHONE.test(l) || NOT_ITEM.test(l) || /\d{7,}/.test(l.replace(/[,\s]/g, '')) ||
     (store && store.split(/\s+/).some((w) => w.length >= 3 && l.indexOf(w) >= 0));
 
@@ -558,7 +558,8 @@ var Engine = (function () {
     const push = (name, price, reduced) => {
       name = name.replace(/\s*[*※＊]?\s*[@¥]?\d[\d,]*\s*[(（]\s*\d+\s*(?:コ|個|点|本)\s*[)）]\s*$/, '')   // 「* 570 (2コ)」単価と個数
         .replace(/\s*[(（]\s*\d+\s*(?:コ|個|点|本)\s*[)）]\s*$/, '')                                     // 「(2コ)」
-        .replace(/\s+特$/, '')                                                                              // ドラッグストアの「特」（特価）の印
+        .replace(/\s+特$/, '')
+        .replace(/\s+P\d{2}$/, '')                                                                        // 給油機の番号                                                                              // ドラッグストアの「特」（特価）の印
         .replace(/[¥*※＊\s]+$/, '').replace(/^[*※＊☆★\s]+/, '').trim();
       if (/^[(（][^)）]*$/.test(name)) name = name.slice(1);                       // 閉じかっこのない「(」
       else if (/^[(（].*[)）]$/.test(name) && !/[(（]/.test(name.slice(1, -1))) name = name.slice(1, -1);   // 全体を囲む「( )」
@@ -623,6 +624,10 @@ var Engine = (function () {
         if (pending && q[1]) { push(pending.name, Number(q[1].replace(/,/g, '')), pending.reduced); pending = null; nameRun = 0; }
         return;
       }
+      const dm = /[-▲△]\s*¥?\s*(\d{1,3}(?:,\d{3})+|\d{1,6})\s*円?\s*$/.exec(raw);
+      if (dm && out.items.length && !/(対象|値引前|合計|小計)/.test(raw) && (/(値引|割引|引き|ﾈﾋﾞｷ|ﾜﾘﾋﾞｷ|クーポン|ｸｰﾎﾟﾝ)/.test(raw) || /^\d{1,2}\s*%\s*$/.test(raw.slice(0, dm.index).trim()))) {
+        applyDisc(out.items, raw.slice(0, dm.index).trim(), -Number(dm[1].replace(/,/g, ''))); pending = null; nameRun = 0; return;
+      }
       if (SKIP.test(raw) || notItem(raw, out.store)) { pending = null; return; }
       const dept = DEPT.exec(raw);
       const reduced = nextReduced || !!(dept && dept[1]) || REDUCED.test(raw);
@@ -675,8 +680,19 @@ var Engine = (function () {
         rebuilt.forEach((r) => push(r.name, r.price, r.reduced));
       }
     }
+    const slipAmt = lines.map((l) => /^金\s*額\s*¥?\s*([\d,]+)\s*円?\s*$/.exec(l)).find(Boolean);
+    if (slipAmt && /(領\s*収\s*証\s*書|払\s*込|納\s*付|納\s*入|振替口座)/.test(lines.join('\n'))) {
+      const amt = Number(slipAmt[1].replace(/,/g, ''));
+      const pick = (re) => { for (const l of lines) { const m = re.exec(l); if (m) return m[1].trim(); } return ''; };
+      const what = pick(/((?:第\s*\d+\s*期分\s*)?\S*(?:徴収金|給食費|会費|保険料|税|使用料|手数料|授業料|利用料|料金)\S*)\s*$/) || pick(/^科\s*目\s*(.+)$/) || '払込';
+      const who = pick(/(\S*(?:市|町|村|区|県|都|府)\S*会計管理者)/);
+      out.items = []; out.hasReduced = false;
+      push(lines.find((l) => /期分/.test(l)) ? lines.find((l) => /期分/.test(l)).replace(/^.*?(第\s*\d+\s*期分)/, '$1').trim() : what, amt, false);
+      if (who) out.store = who;
+      out.slip = true;
+    }
     const itemsSum = out.items.reduce((a, it) => a + it.price, 0);
-    out.candidates = totalCandidates(lines, itemsSum);
+    out.candidates = out.slip ? [{ value: itemsSum, score: 9, why: ['金額'] }] : totalCandidates(lines, itemsSum);
     out.total = out.candidates.length ? out.candidates[0].value : (itemsSum || null);
     out.itemsSum = itemsSum;
     // 小計（品目の合計の答え合わせに使う）
@@ -697,8 +713,9 @@ var Engine = (function () {
       if (!r || /割引/.test(l)) return;
       const v = lastNum(l);
       if (v === null) return;
-      if (/(税抜|外税)/.test(l) && /対象/.test(l)) base[r] = v;
-      else if (/(税額|消費税|外税)/.test(l) && !/対象/.test(l)) tax[r] = v;
+      const isBase = /(対象|タイショウ)/.test(l);
+      if ((/(税抜|外税)/.test(l) || /^[(（]?\s*外\s*\d/.test(l)) && isBase) base[r] = v;
+      else if ((/(税額|消費税|外税)/.test(l) || /^[(（]?\s*外\s*\d+(?:\.0)?\s*%/.test(l)) && !isBase) tax[r] = v;
       else if (/対象/.test(l)) rate[r] = v;
     });
     [8, 10].forEach((r) => { if (base[r] !== null) rate[r] = base[r] + (tax[r] || 0); });
@@ -713,6 +730,8 @@ var Engine = (function () {
   // ルールに当たらないときに使う、よくある品名（ユーザーのルールが先に当たる）
   const BUILTIN = [
     ['お酒', 'ビール,発泡酒,チューハイ,酎ハイ,ハイボール,サワー,ワイン,焼酎,日本酒,清酒,ウイスキー,ウィスキー,梅酒,リキュール,スーパードライ,一番搾り,黒ラベル,プレミアムモルツ,プレモル,金麦,のどごし,本麒麟,クリアアサヒ,淡麗,スタイルフリー,麦とホップ,ホワイトベルグ,ストロング,氷結,ほろよい,本搾り,こだわり酒場,角瓶,角ハイ,ブラックニッカ,トリス,鏡月,いいちこ,黒霧島,檸檬堂,ジムビーム,翠,レモンサワー,GFサワー,ハイネケン,コロナ,ヱビス,エビス,マッコリ,紹興酒'],
+    ['子ども・学費', '学校徴収金,学校関係徴収金,給食費,学童,教材費,PTA,修学旅行'],
+    ['車・ガソリン', 'ガソリン,レギュラー,ハイオク,軽油,洗車'],
     ['日用品', 'トイレット,ティッシュ,洗剤,柔軟剤,漂白,シャンプー,リンス,コンディショナー,ボディソープ,ハンドソープ,歯磨,ハミガキ,歯ブラシ,ラップ,アルミホイル,ゴミ袋,ポリ袋,キッチンペーパー,スポンジ,電池,マスク,綿棒,おむつ,オムツ,生理,消臭,芳香,殺虫,入浴剤,カミソリ,ウェット,除菌,ハンガー,収納,フック,テープ']
   ];
 

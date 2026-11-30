@@ -7,8 +7,8 @@
 (() => {
   'use strict';
   const E = window.Engine;
-  const APP_VERSION = 'v3-2026-11-28g';
-  const VERSION_LABEL = 'V.611280901';   // 画面の版（V.6 ＋ 月日時分）。更新するたびに書き換える
+  const APP_VERSION = 'v3-2026-11-30b';
+  const VERSION_LABEL = 'V.611302307';   // 画面の版（V.6 ＋ 月日時分）。更新するたびに書き換える
 
   /* ================= 小さな道具 ================= */
   const $ = (s) => document.querySelector(s);
@@ -484,7 +484,7 @@
       quick() {
         const keys = UI.quick.filter((k) => QUICK.some((q) => q[0] === k));
         if (!keys.length) return null;
-        const file = h('input', { type: 'file', accept: 'image/*', class: 'hidden', onchange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) readReceipt(f); } });
+        const file = h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'hidden', onchange: (e) => { const fs = Array.from(e.target.files || []); e.target.value = ''; if (fs.length) readReceipt(fs); } });
         return h('section', { class: 'quick' }, file, keys.map((k) => {
           const q = QUICK.find((x) => x[0] === k);
           return h('button', { type: 'button', class: 'qbtn q-' + k, onclick: () => quickGo(k, file) }, h('span', { class: 'qi' }, q[1]), h('span', { class: 'ql' }, q[2]));
@@ -654,11 +654,11 @@
 
     // レシートの読み取り
     if (st.type === '支出') {
-      const file = h('input', { type: 'file', accept: 'image/*', class: 'hidden', onchange: (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) readReceipt(f); } });
+      const file = h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'hidden', onchange: (e) => { const fs = Array.from(e.target.files || []); e.target.value = ''; if (fs.length) readReceipt(fs); } });
       wrap.appendChild(h('div', { class: 'receipt-bar' }, file,
         h('button', { type: 'button', class: 'receipt-btn', onclick: () => file.click() }, '📷 レシート'),
         h('button', { type: 'button', class: 'receipt-btn', onclick: () => push('fare', {}) }, '🚃 交通費'),
-        h('span', { class: 'note' }, 'レシートは品目ごとに分類、交通費は乗換案内で運賃を調べて入力')));
+        h('span', { class: 'note' }, 'レシートは品目ごとに分類（長いレシートは上・下に分けて撮り、まとめて選べます）、交通費は乗換案内で運賃を調べて入力')));
     }
 
     // よく使う組み合わせ
@@ -2159,13 +2159,34 @@
     });
   }
 
-  async function readReceipt(file) {
+  /**
+   * レシートを読み取る。長いレシート・破れたレシートは、何枚かに分けて撮った写真をまとめて選べる（4枚まで）。
+   * 1枚ずつ文字にしてから、上の部分（日付があって合計がない）→ 途中 → 下の部分（合計がある）の順につなげる。
+   * 読み取りの回数は写真の枚数分かかる
+   */
+  function joinReceiptParts(parts) {
+    const rank = (s) => {
+      const hasTotal = /(合\s*計|お\s*釣|お預|預り)/.test(s);
+      const hasHead = /(20\d{2}|令和)\s*[年\/.]|\d{1,2}:\d{2}/.test(s);
+      return hasHead && !hasTotal ? 0 : hasTotal ? 2 : 1;
+    };
+    return parts.slice().sort((a, b) => rank(a.text) - rank(b.text) || a.t - b.t || a.i - b.i).map((p) => p.text).join('\n');
+  }
+  async function readReceipt(files) {
+    files = (Array.isArray(files) ? files : [files]).slice(0, 4);
     if (!navigator.onLine) { toast('レシートの読み取りには通信が必要です', { error: true }); return; }
-    toast('レシートを読み取っています…（10秒ほど）', { long: true });
+    toast('レシートを読み取っています…（1枚10秒ほど）', { long: true });
     S.mode = 'ocr'; setStatus(); $('#status-text').textContent = '読み取り中…';
     try {
-      const image = await fileToJpeg(file);
-      const res = await post({ action: 'ocr', image: image });
+      const parts = [];
+      let res = {};
+      for (let i = 0; i < files.length; i++) {
+        if (files.length > 1) $('#status-text').textContent = '読み取り中…（' + (i + 1) + '/' + files.length + '枚目）';
+        const image = await fileToJpeg(files[i]);
+        res = await post({ action: 'ocr', image: image });
+        parts.push({ text: res.text || '', t: files[i].lastModified || 0, i: i });
+      }
+      res = Object.assign({}, res, { text: joinReceiptParts(parts) });
       const m = model();
       const cats = m.categories.filter((c) => c.kind === '支出');
       const byName = (n) => (cats.find((c) => c.name === n) || {}).id || '';
