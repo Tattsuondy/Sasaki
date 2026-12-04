@@ -7,8 +7,8 @@
 (() => {
   'use strict';
   const E = window.Engine;
-  const APP_VERSION = 'v3-2026-11-30b';
-  const VERSION_LABEL = 'V.611302307';   // 画面の版（V.6 ＋ 月日時分）。更新するたびに書き換える
+  const APP_VERSION = 'v3-2026-12-04a';
+  const VERSION_LABEL = 'V.612041318';   // 画面の版（V.6 ＋ 月日時分）。更新するたびに書き換える
 
   /* ================= 小さな道具 ================= */
   const $ = (s) => document.querySelector(s);
@@ -461,7 +461,8 @@
   /* ================= ホーム ================= */
   const ALERT_GO = {
     no_opening: () => push('opening', {}),
-    bill_unconfirmed: (a) => push('card', { id: a.card }),
+    bill_unconfirmed: (a) => a.ym ? push('bill', { card: a.card, ym: a.ym }) : push('card', { id: a.card }),
+    bill_pending: (a) => a.ym ? push('bill', { card: a.card, ym: a.ym }) : push('card', { id: a.card }),
     debit_soon: (a) => push('card', { id: a.card }),
     bill_passed: (a) => push('card', { id: a.card }),
     card_expire: (a) => push('edit', { table: 'wallets', id: a.card }),
@@ -474,6 +475,31 @@
     budget_near: () => { anaTab = 'budget'; go('analysis'); }
   };
   let showAllAlerts = false;
+
+  /** カードの請求の状態：見込み → 請求額確定 → （引き落とし日）→ 確認待ち → 引き落とし済み */
+  const BILL_LOOK = {
+    '見込み': { icon: '🕒', cls: 'mid' }, '請求額確定': { icon: '🕒', cls: '' }, '確認待ち': { icon: '❗', cls: 'high' },
+    '引き落とし済み': { icon: '✓', cls: 'low' }, '引き落とし不可': { icon: '⚠️', cls: 'high' }
+  };
+  const billLook = (b) => BILL_LOOK[b.state] || BILL_LOOK['見込み'];
+  /**
+   * 「引き落とされた」をワンタップで記録する（確認のダイアログを出す）。
+   * まだ記録していない固定費などの予定が入っている請求は、消し込みの画面で予定も一緒に記録する
+   */
+  async function confirmPaid(b) {
+    if (b.planned) return push('bill', { card: b.card, ym: b.ym });
+    const m = model();
+    const date = b.debitDate <= m.today ? b.debitDate : m.today;
+    const v = await ask(b.cardName + ' ' + yen(b.amount), md(date) + 'に' + (walletName(b.payFrom) || '引き落とし口座') + 'から ' + yen(b.amount) + ' が引き落とされた、として記録します。口座の明細の金額・日付と違うときは「金額・日付を直す」を押してください。',
+      [{ v: 'ok', label: '引き落とされた' }, { v: 'edit', label: '金額・日付を直す' }, { v: false, label: 'やめる' }]);
+    if (v === 'edit') return push('bill', { card: b.card, ym: b.ym });
+    if (v !== 'ok') return;
+    const old = (data().bills || []).find((r) => r.card === b.card && r.ym === b.ym);
+    const oldRow = old ? stripMeta(old) : null;
+    put('bills', Object.assign({}, oldRow || { id: rid('b'), card: b.card, ym: b.ym, status: '自動', memo: '' }, { amount: b.amount, paidDate: date }));
+    toast(b.cardName + 'の ' + yen(b.amount) + ' を、' + md(date) + 'の引き落としとして口座から引きました',
+      { undo: () => { if (oldRow) put('bills', oldRow); else { const r = (data().bills || []).find((x) => x.card === b.card && x.ym === b.ym); if (r) del('bills', r.id); } toast('元に戻しました'); } });
+  }
 
   function homePage(main) {
     const m = model();
@@ -501,12 +527,20 @@
           h('button', { type: 'button', class: 'link', onclick: () => { anaTab = 'budget'; anaYm = ''; go('analysis'); } }, '分類ごとの残りを見る'));
       },
       alerts() {
-        const list = E.alerts(m, proj);
-        if (!list.length) return null;
+        const all = E.alerts(m, proj);
+        const pend = Object.keys(proj.bills).map((k) => proj.bills[k]).filter((b) => b.pending).sort((a, b) => a.debitDate.localeCompare(b.debitDate));
+        const list = all.filter((a) => a.type !== 'bill_pending');
+        const pendCard = pend.length ? card('引き落とされましたか？', pend.map((b) => row({ icon: '❗', t1: b.cardName + '・' + md(b.debitDate) + 'の引き落とし',
+          t2: (walletName(b.payFrom) || '引き落とし口座未設定') + '・' + (b.confirmed ? '請求額' : '見込み') + '・口座の明細で確かめてください',
+          right: h('span', { class: 'col' }, amountEl(b.amount, b.confirmed ? '' : 'est', { maskable: true }),
+            h('button', { type: 'button', class: 'sbtn', onclick: (ev) => { ev.stopPropagation(); confirmPaid(b); } }, '引き落とされた')),
+          onclick: () => push('bill', { card: b.card, ym: b.ym }) })),
+          h('p', { class: 'note' }, '押すまでは口座の残高から引いていません（見通しには入れています）。まだ引かれていなければ、そのままで大丈夫です。')) : null;
+        if (!list.length) return pendCard;
         const shown = showAllAlerts ? list : list.slice(0, 3);
-        return card(null, h('div', { class: 'alerts' }, shown.map((a) => h('button', { type: 'button', class: 'alert ' + levelCls[a.level], onclick: () => (ALERT_GO[a.type] || (() => {}))(a) },
+        return h('div', null, pendCard, card(null, h('div', { class: 'alerts' }, shown.map((a) => h('button', { type: 'button', class: 'alert ' + levelCls[a.level], onclick: () => (ALERT_GO[a.type] || (() => {}))(a) },
           h('span', { class: 'lv' }, a.level), h('span', null, a.text)))),
-        list.length > 3 ? h('button', { type: 'button', class: 'link', onclick: () => { showAllAlerts = !showAllAlerts; refresh(); } }, showAllAlerts ? '少なく表示' : 'ほか ' + (list.length - 3) + '件を表示') : null);
+        list.length > 3 ? h('button', { type: 'button', class: 'link', onclick: () => { showAllAlerts = !showAllAlerts; refresh(); } }, showAllAlerts ? '少なく表示' : 'ほか ' + (list.length - 3) + '件を表示') : null));
       },
       assets() {
         const total = m.accounts.reduce((s, a) => s + (bal[a.id] ? bal[a.id].balance : 0), 0);
@@ -598,7 +632,7 @@
   function eventRow(e, m) {
     const icon = e.kind === 'debit' ? '💳' : e.kind === 'deadline' ? '📅' : e.planKind === '収入' ? '💰' : e.planKind === '年間' ? '🗓' : e.planKind === '振替' ? '⇄' : '🏠';
     const t2 = e.kind === 'deadline' ? (e.left === 0 ? '今日が期限' : 'あと' + e.left + '日') + (e.memo ? '・' + e.memo : '') :
-      [e.walletName, e.viaCard ? md(e.debitDate) + 'に引き落とし' : '', e.kind === 'debit' ? (e.confirmed ? '確定' : '見込み') : '', e.overdue ? (e.planKind === '収入' ? '入金の記録がまだ' : '支払いの記録がまだ') : '', e.monthOnly ? '日にち未定' : ''].filter(Boolean).join('・');
+      [e.walletName, e.viaCard ? md(e.debitDate) + 'に引き落とし' : '', e.kind === 'debit' ? (e.pending ? '確認待ち（' + md(e.dueDate) + 'の分）' : e.confirmed ? '請求額確定' : '見込み') + (e.kind === 'debit' && e.sched && e.dueDate && e.sched !== e.dueDate && !e.pending ? '・' + md(e.sched) + 'が休みのため' : '') : '', e.overdue ? (e.planKind === '収入' ? '入金の記録がまだ' : '支払いの記録がまだ') : '', e.monthOnly ? '日にち未定' : ''].filter(Boolean).join('・');
     const right = e.amount === null ? '' : h('span', { class: 'col' }, amountEl(e.planKind === '振替' ? e.amount : e.sign * e.amount, e.planKind === '振替' ? 'mute' : e.sign > 0 ? 'pos' : e.kind === 'debit' && !e.confirmed ? 'est' : '', { plus: e.planKind !== '振替', maskable: true }),
       e.after !== undefined ? h('span', { class: 'after' + (e.after < 0 ? ' neg' : '') }, '残 ' + yen(e.after, { maskable: true })) : null);
     return row({ icon: icon, t1: (e.kind === 'deadline' ? '' : md(e.date) + ' ') + e.title, t2: t2, right: right, cls: e.overdue ? 'overdue' : '',
@@ -1569,13 +1603,13 @@
     const proj = E.projection(m, 100);
     main.appendChild(card(null,
       h('div', { class: 'assets' }, h('div', null, h('div', { class: 'lbl' }, '未払いの合計（見込み）'), h('div', { class: 'big' }, yen(c.owed, { maskable: true })))),
-      h('p', { class: 'note' }, [c.card.closeDay ? (c.card.closeDay === '末' ? '月末' : c.card.closeDay + '日') + '締め' : '締め日未設定', c.card.debitDay ? (c.card.debitOffset === '2' ? '翌々月' : '翌月') + c.card.debitDay + '日払い' : '', '引き落とし：' + (walletName(c.card.payFrom) || '未設定')].join('・')),
+      h('p', { class: 'note' }, [c.card.closeDay ? (c.card.closeDay === '末' ? '月末' : c.card.closeDay + '日') + '締め' : '締め日未設定', c.card.debitDay ? (c.card.debitOffset === '2' ? '翌々月' : '翌月') + c.card.debitDay + '日払い（休みの日は' + (c.card.holiday || '翌営業日') + '）' : '', '引き落とし：' + (walletName(c.card.payFrom) || '未設定')].join('・')),
       h('div', { class: 'btns' }, h('button', { type: 'button', onclick: () => push('edit', { table: 'wallets', id: c.card.id }) }, '設定'),
         h('button', { type: 'button', onclick: () => { st.type = '振替'; st.from = ''; st.to = c.card.id; go('input'); } }, '口座から支払う（振替）'))));
     const pbills = proj.bills;
     const bills = Object.keys(pbills).map((k) => pbills[k]).filter((b) => b.card === c.card.id).sort((a, b) => b.debitDate.localeCompare(a.debitDate)).slice(0, 8);
-    main.appendChild(card('請求（引き落とし日ごと）', bills.length ? bills.map((b) => row({ icon: b.debitDate > m.today ? '🕒' : b.status === '引き落とし不可' ? '⚠️' : '✓',
-      t1: md(b.debitDate) + ' 引き落とし', tag: b.status === '引き落とし不可' ? '引き落とし不可' : b.confirmed ? '確定' : '見込み', tagCls: b.status === '引き落とし不可' ? 'high' : b.confirmed ? '' : 'mid',
+    main.appendChild(card('請求（引き落とし日ごと）', bills.length ? bills.map((b) => row({ icon: billLook(b).icon,
+      t1: md(b.payDate || b.debitDate) + ' 引き落とし', tag: b.state, tagCls: billLook(b).cls,
       t2: ['記録 ' + yen(b.used) + '（' + b.count + '件）', b.planned ? '予定 ' + yen(b.planned) : '', b.closeDate ? md(b.closeDate) + '締め' : ''].filter(Boolean).join('・'),
       right: amountEl(b.amount, b.confirmed ? '' : 'est'), onclick: () => push('bill', { card: c.card.id, ym: b.ym }) })) : empty('請求はまだありません')));
     const cyc = c.cycle;
@@ -1590,18 +1624,24 @@
     if (!d) { main.appendChild(card(null, empty('見つかりません'))); return; }
     setTitle(d.card.name + '・' + md(d.debitDate) + 'の請求');
     if (!p.state) {
-      p.state = { sel: {}, amt: {}, total: d.confirmed ? String(d.override) : '', status: d.status, memo: d.row ? d.row.memo || '' : '', dirty: false };
+      p.state = { sel: {}, amt: {}, total: d.confirmed ? String(d.override) : '', status: d.status, memo: d.row ? d.row.memo || '' : '', dirty: false,
+        paid: d.paidDate || (d.debitDate <= m.today ? d.debitDate : '') };
       d.plans.forEach((o) => { p.state.sel[o.ref] = !!o.planned; p.state.amt[o.ref] = o.planned ? String(o.planned) : ''; });   // 金額が未定の予定は、最初は外しておく
     }
     const F = p.state;
     const left = E.diffDays(m.today, d.debitDate);
-    const allDone = d.confirmed && !d.plans.length;
+    const look = BILL_LOOK[d.state] || BILL_LOOK['見込み'];
+    const shifted = d.sched && d.sched !== d.debitDate;
+    const when = d.paidDate ? md(d.paidDate) + 'に引き落とし済み' : md(d.debitDate) + (left > 0 ? '（あと' + left + '日）' : left === 0 ? '（今日）' : '') + 'に引き落とし予定';
     main.appendChild(card(null,
-      h('div', { class: 'kpi' }, h('div', null, h('div', { class: 'lbl' }, md(d.debitDate) + (left > 0 ? '（あと' + left + '日）' : left === 0 ? '（今日）' : '（済）') + 'に引き落とし'),
-        h('div', { class: 'big' }, d.confirmed ? yen(d.override) : '未確定')),
+      h('div', { class: 'kpi' }, h('div', null, h('div', { class: 'lbl' }, when),
+        h('div', { class: 'big' }, d.confirmed ? yen(d.override) : '見込み ' + yen(d.estimate))),
         h('div', { class: 'r' }, h('div', { class: 'lbl' }, '引き落とし口座'), h('div', { class: 'v' }, walletName(d.payFrom) || '未設定'),
-          h('span', { class: 'tag ' + (allDone ? 'low' : 'mid') }, allDone ? '消し込み済' : d.confirmed ? '確定（予定の記録が残っています）' : 'まだ消し込んでいません'))),
-      h('p', { class: 'note' }, (d.closeDate ? md(d.closeDate) + '締め' : '') + '。この請求に入る利用と予定を確かめて、カード会社の明細の金額で「消し込み」をします。')));
+          h('span', { class: 'tag ' + look.cls }, d.state + (d.plans.length && d.confirmed ? '（予定の記録が残っています）' : '')))),
+      shifted ? h('p', { class: 'note' }, md(d.sched) + 'は' + (d.holiday || '休み') + 'のため、' + md(d.debitDate) + 'に引き落とされる予定です（カードの設定「引き落とし日が休みのとき」：' + (d.card.holiday || '翌営業日') + '）。') : null,
+      h('p', { class: 'note' }, (d.closeDate ? md(d.closeDate) + '締め。' : '') + (d.legacy
+        ? 'この請求に入る利用と予定を確かめて、カード会社の明細の金額で「消し込み」をします。'
+        : '① カード会社の明細で金額が決まったら「請求額を保存」 → ② 口座の明細に引き落としが載ったら「引き落とされた」。②を押すまでは、口座の残高から引きません（見通しには入れています）。'))));
 
     // まだ記録していない予定（固定費など）
     const sumBox = h('div');
@@ -1625,15 +1665,27 @@
       const t = num(F.total, false, true);
       sumBox.appendChild(h('div', { class: 'bd' }, h('span', null, '記録済み ' + yen(d.used) + ' ＋ 予定 ' + yen(selSum())), h('strong', null, '＝ ' + yen(calc))));
       if (t !== null && t !== calc) sumBox.appendChild(h('div', { class: 'check-box warn' }, h('strong', null, '差 ' + yen(t - calc, { plus: true })),
-        h('span', null, '記録していない利用・年会費・手数料などの差です。消し込むと、明細の金額（' + yen(t) + '）を口座から引き落とします。')));
+        h('span', null, '記録していない利用・年会費・手数料などの差です。' + (d.legacy ? '消し込むと' : '「引き落とされた」を押すと') + '、明細の金額（' + yen(t) + '）を口座から引きます。')));
       else if (t !== null) sumBox.appendChild(h('div', { class: 'check-box ok' }, h('strong', null, '✓ 明細の金額と一致しています')));
     };
     drawSum();
-    main.appendChild(card('請求額', sumBox, fieldWrap('カード会社の明細の金額（円）', totalIn), fieldWrap('引き落とし', status), fieldWrap('メモ', memo),
-      h('p', { class: 'note' }, '空欄のまま消し込むと、記録と予定の合計（' + yen(d.used + selSum()) + '）で確定します。')));
+    const paidIn = h('input', { type: 'date', value: F.paid, max: m.today, onchange: (e) => { F.paid = e.target.value; F.dirty = true; } });
+    main.appendChild(card('請求額', sumBox, fieldWrap('カード会社の明細の金額（円）', totalIn), fieldWrap('引き落とし', status),
+      d.legacy ? null : fieldWrap('実際に引き落とされた日（口座の明細の日付）', paidIn), fieldWrap('メモ', memo),
+      h('p', { class: 'note' }, '金額が空欄のときは、記録と予定の合計（' + yen(d.used + selSum()) + '）で確定します。')));
 
-    const save = () => {
+    // mode：'amount' 請求額だけ保存（まだ引き落とし前）／'paid' 引き落とされた（口座から引く）／'legacy' 前の決まりの請求の消し込み
+    const save = (mode) => {
+      mode = mode || (d.legacy ? 'legacy' : 'amount');
       try {
+        let paidDate = mode === 'legacy' ? '' : d.paidDate || '';
+        if (mode === 'paid') {
+          if (F.status === '引き落とし不可') throw new Error('「引き落とせなかった」になっています。引き落とされたときは「口座から引き落とし」にしてください。');
+          if (!F.paid) throw new Error('実際に引き落とされた日を入れてください。');
+          if (F.paid > m.today) throw new Error('引き落とされた日に、先の日付は入れられません。引き落とされてから押してください。');
+          paidDate = F.paid;
+        }
+        if (F.status === '引き落とし不可') paidDate = '';
         const chosen = d.plans.filter((o) => F.sel[o.ref]);
         const made = chosen.map((o) => {
           const a = num(F.amt[o.ref] || '', false, true);
@@ -1644,22 +1696,33 @@
         const total = t === null ? d.used + made.reduce((x, y) => x + y.amount, 0) : t;
         const oldRow = d.row ? stripMeta(d.row) : null;
         made.forEach((x) => put('tx', x));
-        put('bills', { id: d.row ? d.row.id : rid('b'), card: d.card.id, ym: d.ym, amount: total, status: F.status, memo: F.memo });
+        put('bills', { id: d.row ? d.row.id : rid('b'), card: d.card.id, ym: d.ym, amount: total, status: F.status, memo: F.memo, paidDate: paidDate });
         R.guard = null;
-        toast(d.card.name + '・' + md(d.debitDate) + 'の請求を ' + yen(total) + ' で消し込みました' + (made.length ? '（予定 ' + made.length + '件を記録）' : ''),
+        const what = mode === 'paid' ? md(paidDate) + 'に ' + yen(total) + ' が引き落とされた、として口座から引きました'
+          : mode === 'amount' ? '請求額を ' + yen(total) + ' にしました' + (paidDate ? '' : '（引き落とされたら「引き落とされた」を押してください）')
+          : '請求を ' + yen(total) + ' で消し込みました';
+        toast(d.card.name + '・' + md(d.debitDate) + 'の' + what + (made.length ? '（予定 ' + made.length + '件を記録）' : ''),
           { undo: () => { made.forEach((x) => del('tx', x.id)); if (oldRow) put('bills', oldRow); else { const r = (data().bills || []).find((b) => b.card === d.card.id && b.ym === d.ym); if (r) del('bills', r.id); } toast('元に戻しました'); } });
         back();
         return true;
       } catch (e) { toast(e.message, { error: true }); return false; }
     };
-    R.guard = { form: true, dirty: () => F.dirty, save: save, title: '消し込みをまだ保存していません', saveLabel: '消し込む' };
+    // 画面を離れるときの「保存しますか？」は、口座から引かない「請求額を保存」にする（引き落としは押して確かめたときだけ）
+    R.guard = { form: true, dirty: () => F.dirty, save: () => save(), title: '請求をまだ保存していません', saveLabel: d.legacy ? '消し込む' : '請求額を保存' };
+    const unpay = d.paidDate ? h('button', { type: 'button', onclick: async () => {
+      if (!(await ask('引き落とし済みを取り消しますか？', '口座の残高から引いた分を戻して「確認待ち」に戻します。請求額はそのまま残します。', [{ v: true, label: '取り消す', danger: true }, { v: false, label: 'やめる' }]))) return;
+      const old = stripMeta(d.row); put('bills', Object.assign({}, old, { paidDate: '' })); R.guard = null; toast('引き落とし済みを取り消しました', { undo: () => put('bills', old) }); back();
+    } }, '引き落とし済みを取り消す') : null;
+    const clearBtn = d.row ? h('button', { type: 'button', class: 'danger', onclick: async () => {
+      if (!(await ask('確定を外しますか？', '明細の金額' + (d.paidDate ? 'と引き落とされた日' : '') + 'を消して、記録と予定から計算した見込みに戻します。記録した予定は消えません。', [{ v: true, label: '外す', danger: true }, { v: false, label: 'やめる' }]))) return;
+      const old = stripMeta(d.row); del('bills', d.row.id); R.guard = null; toast('確定を外しました', { undo: () => put('bills', old) }); back();
+    } }, '確定を外す') : null;
+    const plansNote = d.plans.length ? '（予定も記録）' : '';
     main.appendChild(h('div', { class: 'form-acts pad' },
-      h('button', { type: 'button', onclick: back }, 'やめる'),
-      d.row ? h('button', { type: 'button', class: 'danger', onclick: async () => {
-        if (!(await ask('確定を外しますか？', '明細の金額を消して、記録と予定から計算した見込みに戻します。記録した予定は消えません。', [{ v: true, label: '外す', danger: true }, { v: false, label: 'やめる' }]))) return;
-        const old = stripMeta(d.row); del('bills', d.row.id); R.guard = null; toast('確定を外しました', { undo: () => put('bills', old) }); back();
-      } }, '確定を外す') : null,
-      h('button', { type: 'button', class: 'primary', onclick: save }, d.plans.length ? '消し込む（予定も記録）' : '消し込む')));
+      h('button', { type: 'button', onclick: back }, 'やめる'), clearBtn, unpay,
+      d.legacy ? h('button', { type: 'button', class: 'primary', onclick: () => save('legacy') }, '消し込む' + plansNote)
+        : [h('button', { type: 'button', onclick: () => save('amount') }, '請求額を保存' + plansNote),
+          h('button', { type: 'button', class: 'primary', onclick: () => save('paid') }, d.paidDate ? '保存（引き落とし済み）' : '引き落とされた')]));
   }
 
 
@@ -2016,10 +2079,10 @@
     setTitle('カードの請求');
     const proj = E.projection(m, 100);
     // これからの請求と、引き落とし日が今日・最近（45日以内）で、まだ確定していない請求
-    const all = Object.keys(proj.bills).map((k) => proj.bills[k]).filter((b) => b.debitDate >= m.today || b.status === '引き落とし不可' || (!b.confirmed && E.diffDays(b.debitDate, m.today) <= 45))
+    const all = Object.keys(proj.bills).map((k) => proj.bills[k]).filter((b) => b.debitDate >= m.today || b.pending || b.status === '引き落とし不可' || (!b.confirmed && E.diffDays(b.debitDate, m.today) <= 45) || (b.paidDate && E.diffDays(b.paidDate, m.today) <= 10))
       .sort((a, b) => a.debitDate.localeCompare(b.debitDate));
-    main.appendChild(h('p', { class: 'note pad' }, 'カード会社の明細で金額が決まったら、押して「消し込み」をします。その請求に入る固定費などの予定を、まとめて記録できます。'));
-    main.appendChild(card(null, all.length ? all.map((b) => row({ icon: '💳', t1: b.cardName + '・' + md(b.debitDate), tag: b.status === '引き落とし不可' ? '引き落とし不可' : b.confirmed ? '確定' : '見込み', tagCls: b.status === '引き落とし不可' ? 'high' : b.confirmed ? '' : 'mid',
+    main.appendChild(h('p', { class: 'note pad' }, 'カード会社の明細で金額が決まったら「請求額を保存」、口座から引き落とされたら「引き落とされた」を押します。引き落とされるまでは見込みとして見通しに入れ、口座の残高からは引きません。'));
+    main.appendChild(card(null, all.length ? all.map((b) => row({ icon: billLook(b).icon, t1: b.cardName + '・' + md(b.payDate || b.debitDate), tag: b.state, tagCls: billLook(b).cls,
       t2: '記録 ' + yen(b.used) + (b.planned ? '・予定 ' + yen(b.planned) : '') + '・' + (walletName(b.payFrom) || '引き落とし口座未設定'), right: amountEl(b.amount, b.confirmed ? '' : 'est'),
       onclick: () => push('bill', { card: b.card, ym: b.ym }) })) : empty('これからの請求はありません')));
   }

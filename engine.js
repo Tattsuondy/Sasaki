@@ -31,7 +31,9 @@ var Engine = (function () {
         { k: 'expiry', label: '有効期限（年/月）', type: 'month', only: 'card' },
         { k: 'order', label: '並び順', type: 'int', def: 50 },
         { k: 'active', label: '使っている', type: 'bool', def: true },
-        { k: 'memo', label: 'メモ', type: 'longtext' }
+        { k: 'memo', label: 'メモ', type: 'longtext' },
+        // 引き落とし日が土日・祝日・年末年始（12/31〜1/3）のとき、どの日に引かれるか
+        { k: 'holiday', label: '引き落とし日が休みのとき', type: 'select', opts: ['翌営業日', '前営業日', 'そのまま'], def: '翌営業日', only: 'card' }
       ]
     },
     categories: {
@@ -79,7 +81,9 @@ var Engine = (function () {
         { k: 'ym', label: '引き落とし月', type: 'month', req: true },
         { k: 'amount', label: '確定した請求額（円）', type: 'int' },
         { k: 'status', label: '引き落とし', type: 'select', opts: ['自動', '引き落とし不可'], def: '自動' },
-        { k: 'memo', label: 'メモ', type: 'text' }
+        { k: 'memo', label: 'メモ', type: 'text' },
+        // 口座から実際に引き落とされた日。入れるまでは「確認待ち」で、口座の残高からは引かない
+        { k: 'paidDate', label: '実際に引き落とされた日', type: 'date' }
       ]
     },
     plans: {
@@ -391,6 +395,50 @@ var Engine = (function () {
   }
   function dateIn(ym, day) { return ym + '-' + pad(Math.min(Math.max(1, day || 1), dimOf(ym))); }
   function weekday(s) { return '日月火水木金土'.charAt(new Date(ms(s)).getUTCDay()); }
+
+  /**
+   * 日本の祝日（2020〜2099年。祝日法のとおりに計算する：ハッピーマンデー・春分/秋分・振替休日・国民の休日）
+   * 法律が変わったときや、臨時の祝日はここに足す
+   */
+  const HOLI_CACHE = {};
+  function holidaysOf(y) {
+    if (HOLI_CACHE[y]) return HOLI_CACHE[y];
+    const H = {};
+    const d = (mo, dd) => y + '-' + pad(mo) + '-' + pad(dd);
+    const nthMon = (mo, n) => { const first = new Date(Date.UTC(y, mo - 1, 1)).getUTCDay(); return d(mo, 1 + ((8 - first) % 7) + (n - 1) * 7); };
+    const spring = Math.floor(20.8431 + 0.242194 * (y - 1980) - Math.floor((y - 1980) / 4));
+    const autumn = Math.floor(23.2488 + 0.242194 * (y - 1980) - Math.floor((y - 1980) / 4));
+    [[d(1, 1), '元日'], [nthMon(1, 2), '成人の日'], [d(2, 11), '建国記念の日'], [d(2, 23), '天皇誕生日'], [d(3, spring), '春分の日'],
+      [d(4, 29), '昭和の日'], [d(5, 3), '憲法記念日'], [d(5, 4), 'みどりの日'], [d(5, 5), 'こどもの日'], [nthMon(7, 3), '海の日'],
+      [d(8, 11), '山の日'], [nthMon(9, 3), '敬老の日'], [d(9, autumn), '秋分の日'], [nthMon(10, 2), 'スポーツの日'],
+      [d(11, 3), '文化の日'], [d(11, 23), '勤労感謝の日']].forEach((x) => { H[x[0]] = x[1]; });
+    Object.keys(H).sort().forEach((k) => {   // 振替休日：日曜の祝日の次の、祝日でない日
+      if (weekday(k) !== '日') return;
+      let n = addDays(k, 1);
+      while (H[n]) n = addDays(n, 1);
+      H[n] = '振替休日';
+    });
+    Object.keys(H).forEach((k) => {   // 国民の休日：祝日にはさまれた平日
+      const n = addDays(k, 1), n2 = addDays(k, 2);
+      if (!H[n] && H[n2] && weekday(n) !== '日' && weekday(n) !== '土') H[n] = '国民の休日';
+    });
+    HOLI_CACHE[y] = H;
+    return H;
+  }
+  function holidayName(s) { return holidaysOf(+s.slice(0, 4))[s] || ''; }
+  /** 銀行が休みの日（土日・祝日・12/31〜1/3） */
+  function isBankHoliday(s) {
+    const w = weekday(s), md2 = s.slice(5);
+    return w === '土' || w === '日' || !!holidayName(s) || md2 === '12-31' || md2 === '01-01' || md2 === '01-02' || md2 === '01-03';
+  }
+  /** 休みの日なら、翌営業日（または前営業日）にずらす */
+  function bankDay(s, rule) {
+    if (rule === 'そのまま') return s;
+    const step = rule === '前営業日' ? -1 : 1;
+    let n = s, guard = 0;
+    while (isBankHoliday(n) && guard++ < 10) n = addDays(n, step);
+    return n;
+  }
 
   /* ================= データの組み立て ================= */
   function isAccount(w) { return !!w && w.kind !== 'カード'; }
@@ -827,12 +875,29 @@ var Engine = (function () {
     if (c === '' || c === '末' || c === undefined || c === null) return dimOf(ym);
     return Math.min(Number(c), dimOf(ym));
   }
+  /**
+   * 引き落としは、この日以降の分から「確認してから口座から引く」やり方にする。
+   * これより前の請求は、今までどおり引き落とし日に自動で引いたことにする（今ある残高がずれないように）
+   */
+  const BILL_CONFIRM_FROM = '2026-12-01';
+  /** その月の引き落とし日（カードに登録した日）と、休みの日をずらした実際の予定日 */
+  function debitDateOf(card, ym) {
+    const sched = dateIn(ym, Number(card.debitDay) || 27);
+    return sched < BILL_CONFIRM_FROM ? sched : bankDay(sched, card.holiday || '翌営業日');
+  }
+  /** この請求は、もう口座から引いた扱いか（前の決まりの請求は日付が来たら、新しい決まりの請求は「引き落とされた」を押したら） */
+  function billSettled(m, card, debitYm, debitDate) {
+    const row = m.billRows[card.id + '|' + debitYm];
+    if (row && row.status === '引き落とし不可') return true;
+    if (dateIn(debitYm, Number(card.debitDay) || 27) < BILL_CONFIRM_FROM) return debitDate <= m.today;
+    return !!(row && row.paidDate);
+  }
   /** その日に使った分は、いつ締められ、いつ引き落とされるか */
   function cycleOf(card, date) {
     let ym = ymOf(date);
     if (+date.slice(8, 10) > closeDayOf(card, ym)) ym = addMonths(ym, 1);
     const debitYm = addMonths(ym, Number(card.debitOffset) || 1);
-    return { closeDate: dateIn(ym, closeDayOf(card, ym)), debitYm: debitYm, debitDate: dateIn(debitYm, Number(card.debitDay) || 27) };
+    return { closeDate: dateIn(ym, closeDayOf(card, ym)), debitYm: debitYm, debitDate: debitDateOf(card, debitYm) };
   }
 
   /**
@@ -848,8 +913,9 @@ var Engine = (function () {
       if (!out[key]) {
         const row = m.billRows[key];
         out[key] = { key: key, card: card.id, cardName: card.name, ym: cyc.debitYm, debitDate: cyc.debitDate, closeDate: cyc.closeDate,
-          payFrom: card.payFrom, used: 0, count: 0, planned: 0, override: row && row.amount !== '' ? Number(row.amount) : null,
-          status: (row && row.status) || '自動', memo: row ? row.memo : '' };
+          payFrom: card.payFrom, used: 0, count: 0, planned: 0, override: row && row.amount !== '' && row.amount !== undefined ? Number(row.amount) : null,
+          status: (row && row.status) || '自動', memo: row ? row.memo : '', paidDate: (row && row.paidDate) || '',
+          sched: dateIn(cyc.debitYm, Number(card.debitDay) || 27) };
       }
       return out[key];
     };
@@ -871,7 +937,7 @@ var Engine = (function () {
     Object.keys(m.billRows).forEach((key) => {
       const row = m.billRows[key], card = m.w[row.card];
       if (!isCard(card) || out[key]) return;
-      const debitDate = dateIn(row.ym, Number(card.debitDay) || 27);
+      const debitDate = debitDateOf(card, row.ym);
       get(card, { debitYm: row.ym, debitDate: debitDate, closeDate: '' });
     });
     if (opts.planned) {
@@ -885,6 +951,14 @@ var Engine = (function () {
       const b = out[k];
       b.confirmed = b.override !== null;
       b.amount = b.confirmed ? b.override : b.used + b.planned;
+      b.legacy = b.sched < BILL_CONFIRM_FROM;
+      b.failed = b.status === '引き落とし不可';
+      // 口座から引いた日：前の決まりの請求は引き落とし日。新しい決まりの請求は「引き落とされた」を押したときに入れた日
+      b.payDate = b.failed ? '' : b.legacy ? b.debitDate : b.paidDate;
+      b.paid = !!b.payDate && b.payDate <= m.today;
+      // 引き落とし日が来たのに、まだ「引き落とされた」を押していない
+      b.pending = !b.legacy && !b.failed && !b.paidDate && b.debitDate <= m.today && (b.amount !== 0 || !b.confirmed);
+      b.state = b.failed ? '引き落とし不可' : b.paid ? '引き落とし済み' : b.pending ? '確認待ち' : b.confirmed ? '請求額確定' : '見込み';
     });
     return out;
   }
@@ -900,7 +974,7 @@ var Engine = (function () {
     if (!isCard(card)) return null;
     const all = bills(m, { withOpen: true });
     const key = card.id + '|' + debitYm;
-    const cyc = { debitYm: debitYm, debitDate: dateIn(debitYm, Number(card.debitDay) || 27), closeDate: '' };
+    const cyc = { debitYm: debitYm, debitDate: debitDateOf(card, debitYm), closeDate: '' };
     const off = Number(card.debitOffset) || 1;
     const closeYm = addMonths(debitYm, -off);
     cyc.closeDate = dateIn(closeYm, closeDayOf(card, closeYm));
@@ -921,8 +995,11 @@ var Engine = (function () {
     const used = txs.reduce((a, t) => a + (t.to === card.id && t.type === '収入' ? -t.amount : t.amount), 0);
     const plannedSum = plans.reduce((a, o) => a + (o.planned || 0), 0);
     return { card: card, key: key, ym: debitYm, debitDate: b.debitDate || cyc.debitDate, closeDate: b.closeDate || cyc.closeDate, payFrom: card.payFrom,
-      row: row, confirmed: !!(row && row.amount !== ''), override: row && row.amount !== '' ? Number(row.amount) : null, status: (row && row.status) || '自動',
-      txs: txs, used: used, plans: plans, plannedSum: plannedSum };
+      row: row, confirmed: !!(row && row.amount !== '' && row.amount !== undefined), override: row && row.amount !== '' && row.amount !== undefined ? Number(row.amount) : null, status: (row && row.status) || '自動',
+      txs: txs, used: used, plans: plans, plannedSum: plannedSum,
+      sched: b.sched || dateIn(debitYm, Number(card.debitDay) || 27), legacy: b.legacy !== undefined ? b.legacy : cyc.debitDate < BILL_CONFIRM_FROM,
+      paidDate: b.paidDate || '', paid: !!b.paid, pending: !!b.pending, state: b.state || '見込み', estimate: b.used + plannedSum,
+      holiday: holidayName(b.sched || cyc.debitDate) || (isBankHoliday(b.sched || cyc.debitDate) ? weekday(b.sched || cyc.debitDate) + '曜' : '') };
   }
 
   /** カードごとの「次に引き落とされる請求」と「いま使っている分」 */
@@ -930,7 +1007,7 @@ var Engine = (function () {
     const all = bills(m);
     return m.cards.map((card) => {
       const list = Object.keys(all).map((k) => all[k]).filter((b) => b.card === card.id).sort((a, b) => a.debitDate.localeCompare(b.debitDate));
-      const upcoming = list.filter((b) => b.debitDate > m.today && (b.amount !== 0 || !b.confirmed));
+      const upcoming = list.filter((b) => !b.paid && !b.failed && (b.debitDate > m.today || b.pending) && (b.amount !== 0 || !b.confirmed));
       const failed = list.filter((b) => b.status === '引き落とし不可');
       // 引き落とせなかった請求を払った分：いちばん古い「引き落とし不可」の引き落とし日より後の、このカードへの振替だけ
       const firstFail = failed.length ? failed.map((b) => b.debitDate).sort()[0] : null;
@@ -970,8 +1047,8 @@ var Engine = (function () {
     const all = bills(m, { until: asOf });
     Object.keys(all).forEach((k) => {
       const b = all[k], acc = m.w[b.payFrom];
-      if (!isAccount(acc) || !res[acc.id] || b.status === '引き落とし不可' || b.debitDate > asOf || !acc.openingAt) return;
-      if (b.debitDate <= acc.openingAt.slice(0, 10)) return;   // 開始残高に含まれている
+      if (!isAccount(acc) || !res[acc.id] || !b.payDate || b.payDate > asOf || !acc.openingAt) return;
+      if (b.payDate <= acc.openingAt.slice(0, 10)) return;   // 開始残高に含まれている
       res[acc.id].balance -= b.amount; res[acc.id].debits += b.amount;
     });
     return res;
@@ -1040,7 +1117,7 @@ var Engine = (function () {
           sign: o.plan.kind === '収入' ? 1 : -1, ref: o.ref, plan: o.plan.id, ym: ym, overdue: overdue, monthOnly: o.monthOnly, origDate: o.date, to: isTr && o.to ? o.to.id : '' };
         if (isCard(w) && ev.sign < 0) {
           const cyc = cycleOf(w, o.date);
-          if (cyc.debitDate <= m.today) return;   // もう引き落とし済みの請求に入る分
+          if (billSettled(m, w, cyc.debitYm, cyc.debitDate)) return;   // もう引き落とし済みの請求に入る分
           const key = w.id + '|' + cyc.debitYm;
           if (!planned[key]) planned[key] = { card: w, cyc: cyc, amount: 0 };
           planned[key].amount += o.planned;
@@ -1053,10 +1130,12 @@ var Engine = (function () {
     const all = bills(m, { planned: planned });
     Object.keys(all).forEach((k) => {
       const b = all[k];
-      if (b.debitDate <= m.today || b.debitDate > end || b.status === '引き落とし不可' || (!b.amount && b.confirmed)) return;
+      if (b.paid || b.failed || (!b.pending && b.debitDate <= m.today) || b.debitDate > end || (!b.amount && b.confirmed)) return;
+      if (b.paidDate && b.paidDate > m.today) return;   // 先の日付で「引き落とされた」にしたもの（残高の計算でその日に引く）
       const acc = m.w[b.payFrom];
-      events.push({ date: b.debitDate, kind: 'debit', title: b.cardName + 'の引き落とし', amount: b.amount, wallet: acc ? acc.id : '', walletName: acc ? acc.name : '（引き落とし口座が未設定）',
-        sign: -1, card: b.card, ym: b.ym, confirmed: b.confirmed, used: b.used, planned: b.planned, key: k });
+      // 確認待ちの請求は、今日まだ引かれていない分として、今日の位置に出す（見通しからは引く）
+      events.push({ date: b.pending ? m.today : b.debitDate, kind: 'debit', title: b.cardName + 'の引き落とし', amount: b.amount, wallet: acc ? acc.id : '', walletName: acc ? acc.name : '（引き落とし口座が未設定）',
+        sign: -1, card: b.card, ym: b.ym, confirmed: b.confirmed, used: b.used, planned: b.planned, key: k, pending: b.pending, dueDate: b.debitDate, sched: b.sched });
     });
 
     m.deadlines.forEach((d) => {
@@ -1289,7 +1368,8 @@ var Engine = (function () {
     const all = bills(m);
     Object.keys(all).forEach((k) => {
       const b = all[k], ago = diffDays(b.debitDate, m.today);
-      if (!b.confirmed && b.status === '自動' && ago >= 1 && ago <= 45 && b.used) add('低', 'bill_unconfirmed', b.cardName + 'の' + md(b.debitDate) + '分の請求額が未確定です（記録から ' + yen(b.amount) + ' で計算）。', 'bills', b.card);
+      if (b.pending && ago >= 3) add('中', 'bill_pending', b.cardName + 'の' + md(b.debitDate) + '分が、引き落とし日を' + ago + '日過ぎても「引き落とされた」になっていません（口座の残高からまだ引いていません）。', 'bills', b.card);
+      else if (b.legacy && !b.confirmed && b.status === '自動' && ago >= 1 && ago <= 45 && b.used) add('低', 'bill_unconfirmed', b.cardName + 'の' + md(b.debitDate) + '分の請求額が未確定です（記録から ' + yen(b.amount) + ' で計算）。', 'bills', b.card);
     });
     const order = { '高': 0, '中': 1, '低': 2 };
     return out.sort((a, b) => order[a.level] - order[b.level]);
@@ -1336,17 +1416,22 @@ var Engine = (function () {
     });
     proj.events.filter((e) => e.kind === 'debit').forEach((e) => {
       const left = diffDays(m.today, e.date);
+      if (e.pending) {
+        add('中', 'bill_pending', e.title.replace(/の引き落とし$/, '') + 'の' + md(e.dueDate) + '分（' + (e.confirmed ? '請求額 ' : '見込み ') + yen(e.amount) + '）は引き落とされましたか？口座の明細で確かめて「引き落とされた」を押してください。押すまでは口座の残高から引いていません。',
+          {}, { card: e.card, ym: e.ym, appOnly: true });
+        return;
+      }
       if (left <= 3 && e.amount > 0) add('高', 'debit_soon', e.title + 'が' + afterText(left) + '（' + md(e.date) + '）。' + yen(e.amount) + '／' + e.walletName,
         { カード: e.title.replace(/の引き落とし$/, ''), あと: afterText(left), 日付: md(e.date), 金額: yen(e.amount), 口座: e.walletName }, { card: e.card });
       if (!e.confirmed && left <= 12 && (e.amount > 0 || e.used !== 0)) add('中', 'bill_unconfirmed', e.title.replace(/の引き落とし$/, '') + 'の' + md(e.date) + '分の請求額が未確定です（見込み ' + yen(e.amount) + '）。明細を見て確定してください。',
         {}, { card: e.card, ym: e.ym, appOnly: true });
     });
-    // 引き落とし日を過ぎたのに請求額を確定していない（記録もれがあると口座の残高がずれる）
+    // 引き落とし日を過ぎたのに請求額を確定していない（前の決まりの請求だけ。新しい決まりの請求は上の「確認待ち」で出す）
     const allBills = bills(m);
     Object.keys(allBills).forEach((k) => {
       const b = allBills[k];
       const ago = diffDays(b.debitDate, m.today);
-      if (b.confirmed || b.status !== '自動' || ago < 1 || ago > 10 || !b.used) return;
+      if (!b.legacy || b.confirmed || b.status !== '自動' || ago < 1 || ago > 10 || !b.used) return;
       const acc = m.w[b.payFrom];
       if (!acc || !acc.openingAt || b.debitDate <= acc.openingAt.slice(0, 10)) return;
       add('中', 'bill_passed', b.cardName + 'の' + md(b.debitDate) + '分は、記録から計算した ' + yen(b.amount) + ' で引いています。明細と違うときは確定してください。', {}, { card: b.card, appOnly: true });
@@ -1391,7 +1476,7 @@ var Engine = (function () {
   return {
     SCHEMA: SCHEMA, TABLES: TABLES, WHO: WHO, clean: clean,
     pad: pad, toDateStr: toDateStr, addDays: addDays, diffDays: diffDays, ymOf: ymOf, addMonths: addMonths, dateIn: dateIn, dimOf: dimOf, weekday: weekday,
-    isAccount: isAccount, isCard: isCard, build: build, cycleOf: cycleOf, bills: bills, cardStatus: cardStatus, billDetail: billDetail, balances: balances,
+    isAccount: isAccount, isCard: isCard, build: build, cycleOf: cycleOf, bills: bills, debitDateOf: debitDateOf, holidayName: holidayName, isBankHoliday: isBankHoliday, bankDay: bankDay, BILL_CONFIRM_FROM: BILL_CONFIRM_FROM, cardStatus: cardStatus, billDetail: billDetail, balances: balances,
     planOccurs: planOccurs, planRef: planRef, occurrences: occurrences, nextOccurrence: nextOccurrence, projection: projection,
     month: month, summary: summary, budgetLeft: budgetLeft, refsTo: refsTo, dataCheck: dataCheck, tatekaeOpen: tatekaeOpen, annual: annual, bonusView: bonusView, alerts: alerts,
     yen: yen, md: md, afterText: afterText, normText: normText, parseReceipt: parseReceipt, classifyReceipt: classifyReceipt, checkReceipt: checkReceipt, splitByCategory: splitByCategory,
