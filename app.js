@@ -7,8 +7,8 @@
 (() => {
   'use strict';
   const E = window.Engine;
-  const APP_VERSION = 'v3-2026-12-04a';
-  const VERSION_LABEL = 'V.612041318';   // 画面の版（V.6 ＋ 月日時分）。更新するたびに書き換える
+  const APP_VERSION = 'v3-2026-12-04b';
+  const VERSION_LABEL = 'V.612041506';   // 画面の版（V.6 ＋ 月日時分）。更新するたびに書き換える
 
   /* ================= 小さな道具 ================= */
   const $ = (s) => document.querySelector(s);
@@ -380,8 +380,9 @@
     t.className = 'toast show' + (opt.error ? ' error' : '');
     t.appendChild(h('span', null, msg));
     if (opt.undo) t.appendChild(h('button', { type: 'button', onclick: () => { t.className = 'toast'; opt.undo(); } }, '取り消す'));
+    if (opt.action) t.appendChild(h('button', { type: 'button', onclick: () => { t.className = 'toast'; opt.action.fn(); } }, opt.action.label));
     clearTimeout(toastT);
-    toastT = setTimeout(() => { t.className = 'toast'; }, opt.long || opt.undo ? 6000 : 2200);
+    toastT = setTimeout(() => { t.className = 'toast'; }, opt.long || opt.undo || opt.action ? 6000 : 2200);
   }
 
   /** 選択肢つきのダイアログ。押したボタンの v を返す */
@@ -528,14 +529,24 @@
       },
       alerts() {
         const all = E.alerts(m, proj);
-        const pend = Object.keys(proj.bills).map((k) => proj.bills[k]).filter((b) => b.pending).sort((a, b) => a.debitDate.localeCompare(b.debitDate));
-        const list = all.filter((a) => a.type !== 'bill_pending');
-        const pendCard = pend.length ? card('引き落とされましたか？', pend.map((b) => row({ icon: '❗', t1: b.cardName + '・' + md(b.debitDate) + 'の引き落とし',
-          t2: (walletName(b.payFrom) || '引き落とし口座未設定') + '・' + (b.confirmed ? '請求額' : '見込み') + '・口座の明細で確かめてください',
-          right: h('span', { class: 'col' }, amountEl(b.amount, b.confirmed ? '' : 'est', { maskable: true }),
-            h('button', { type: 'button', class: 'sbtn', onclick: (ev) => { ev.stopPropagation(); confirmPaid(b); } }, '引き落とされた')),
-          onclick: () => push('bill', { card: b.card, ym: b.ym }) })),
-          h('p', { class: 'note' }, '押すまでは口座の残高から引いていません（見通しには入れています）。まだ引かれていなければ、そのままで大丈夫です。')) : null;
+        // カードの請求：① 締めた後・引き落とし日の前 →「請求額を入れる」 ② 引き落とし日の後 →「引き落とされた」
+        const bl = Object.keys(proj.bills).map((k) => proj.bills[k]).sort((a, b) => a.debitDate.localeCompare(b.debitDate));
+        const pend = bl.filter((b) => b.pending);
+        const toFix = bl.filter((b) => !b.confirmed && !b.failed && !b.paid && !b.pending && !b.legacy && b.closeDate && b.closeDate < m.today && b.debitDate > m.today && (b.used || b.planned));
+        const list = all.filter((a) => a.type !== 'bill_pending' && !(a.type === 'bill_unconfirmed' && toFix.some((b) => b.card === a.card && b.ym === a.ym)));
+        const pendCard = pend.length || toFix.length ? card('カードの引き落とし',
+          toFix.map((b) => row({ icon: '📝', t1: b.cardName,
+            t2: md(b.debitDate) + '引き落とし（あと' + E.diffDays(m.today, b.debitDate) + '日）・見込み',
+            right: h('span', { class: 'col' }, amountEl(b.amount, 'est', { maskable: true }),
+              h('button', { type: 'button', class: 'sbtn', onclick: (ev) => { ev.stopPropagation(); push('bill', { card: b.card, ym: b.ym }); } }, '請求額を入れる')),
+            onclick: () => push('bill', { card: b.card, ym: b.ym }) })),
+          pend.map((b) => row({ icon: '❗', t1: b.cardName,
+            t2: md(b.debitDate) + '引き落とし・' + (walletName(b.payFrom) || '口座未設定') + '・' + (b.confirmed ? '請求額' : '見込み'),
+            right: h('span', { class: 'col' }, amountEl(b.amount, b.confirmed ? '' : 'est', { maskable: true }),
+              h('button', { type: 'button', class: 'sbtn', onclick: (ev) => { ev.stopPropagation(); confirmPaid(b); } }, '引き落とされた')),
+            onclick: () => push('bill', { card: b.card, ym: b.ym }) })),
+          h('p', { class: 'note' }, (toFix.length ? '📝 締め日を過ぎた請求です。カード会社の明細（アプリ・メール）で金額が出たら、入れてください。' : '') +
+            (pend.length ? '❗ 引き落とし日を過ぎました。口座の明細で確かめて「引き落とされた」を押すまで、口座の残高からは引いていません。' : ''))) : null;
         if (!list.length) return pendCard;
         const shown = showAllAlerts ? list : list.slice(0, 3);
         return h('div', null, pendCard, card(null, h('div', { class: 'alerts' }, shown.map((a) => h('button', { type: 'button', class: 'alert ' + levelCls[a.level], onclick: () => (ALERT_GO[a.type] || (() => {}))(a) },
@@ -662,10 +673,32 @@
   const usdText = (s2) => { const p2 = String(s2 || '').split('.'); return (p2[0] ? Number(p2[0]).toLocaleString('en-US') : '0') + (p2.length > 1 ? '.' + p2[1] : ''); };
   const mdhm = (s2) => s2 ? (+s2.slice(5, 7)) + '/' + (+s2.slice(8, 10)) + ' ' + s2.slice(11, 16) : '';
   // 前の版の設定が残っていても動くように、足りないものは補う
-  const prefs = Object.assign({ walletByCat: {}, lastFrom: '', lastTo: '', lastIncomeTo: '', charge: {} }, store.get('kakeibo.pref', {}));
+  const prefs = Object.assign({ walletByCat: {}, walletByMemo: {}, lastFrom: '', lastTo: '', lastIncomeTo: '', charge: {} }, store.get('kakeibo.pref', {}));
   if (!prefs.charge || typeof prefs.charge !== 'object') prefs.charge = {};
   if (!prefs.walletByCat || typeof prefs.walletByCat !== 'object') prefs.walletByCat = {};
+  if (!prefs.walletByMemo || typeof prefs.walletByMemo !== 'object') prefs.walletByMemo = {};
   const savePrefs = () => store.set('kakeibo.pref', prefs);
+
+  /**
+   * メモ・店名から支払い（口座・カード）を決める。
+   * ・前にそのメモ（店名）の最初の言葉で登録したときの支払いを覚えておき、次から同じものにする
+   * ・まだ覚えていなくても「Amazon／アマゾン」なら、名前に Amazon が入ったカードにする
+   * 自分で支払いを押して選んだときは、そちらを優先する（勝手に変えない）
+   */
+  const memoKey = (s) => {
+    const t = String(s || '').normalize('NFKC').toLowerCase().trim();
+    if (/amazon|アマゾン|ｱﾏｿﾞﾝ|amzn/.test(t)) return 'amazon';
+    return t.split(/[\s　・,、()（）\/]+/)[0].slice(0, 20);
+  };
+  function walletForMemo(m, s) {
+    const k = memoKey(s);
+    if (!k) return '';
+    const learned = prefs.walletByMemo[k];
+    if (learned && m.w[learned] && m.w[learned].active !== false) return learned;
+    if (k === 'amazon') { const w = m.cards.find((c) => /amazon|アマゾン/i.test(c.name) && c.active !== false); if (w) return w.id; }
+    return '';
+  }
+  function learnMemoWallet(s, walletId) { const k = memoKey(s); if (k && walletId) prefs.walletByMemo[k] = walletId; }
 
   function inputDirty() { return !!st.amount || !!st.usd; }
 
@@ -673,7 +706,7 @@
     const m = model();
     if (!st.date) st.date = m.today;
     R.guard = { dirty: inputDirty, title: '入力中の内容があります', text: '登録してから移動しますか？', saveLabel: '登録する',
-      save: () => saveInput(true), drop: () => { st.amount = ''; st.usd = ''; st.memo = ''; } };
+      save: () => saveInput(true), drop: () => { st.amount = ''; st.usd = ''; st.memo = ''; st.fromPicked = false; } };
 
     const cats = m.categories.filter((c) => c.kind === (st.type === '収入' ? '収入' : '支出'));
     if (st.type !== '振替' && !cats.some((c) => c.id === st.cat[st.type]) && cats.length) st.cat[st.type] = cats[0].id;
@@ -769,7 +802,7 @@
       const shown = st.moreCats ? ranked : topWith(ranked, catId, 11, 'categories');
       wrap.appendChild(h('div', { class: 'cats' }, shown.map((c) => h('button', { type: 'button', class: 'cat' + (c.id === catId ? ' on' : ''), onclick: () => {
         st.cat[st.type] = c.id;
-        if (st.type === '支出' && prefs.walletByCat[c.id]) st.from = prefs.walletByCat[c.id];
+        if (st.type === '支出' && prefs.walletByCat[c.id] && !st.fromPicked && !(st.memo && walletForMemo(m, st.memo))) st.from = prefs.walletByCat[c.id];
         refresh();
       } }, h('span', { class: 'ci' }, c.icon || '📦'), h('span', { class: 'cn' }, (pinsOf('categories')[c.id] ? '📌' : '') + c.name))),
       ranked.length > shown.length || st.moreCats ? h('button', { type: 'button', class: 'cat more', onclick: () => { st.moreCats = !st.moreCats; refresh(); } }, h('span', { class: 'ci' }, st.moreCats ? '−' : '＋'), h('span', { class: 'cn' }, st.moreCats ? 'たたむ' : 'ほか ' + (ranked.length - shown.length))) : null));
@@ -784,7 +817,7 @@
         h('div', { class: 'chips wrap' }, shown.map((w) => h('button', { type: 'button', class: 'chip' + (w.id === value ? ' on' : ''), onclick: () => { set(w.id); refresh(); } }, kindIcon(w.kind), ' ', (pinsOf('wallets')[w.id] ? '📌' : '') + w.name)),
           ranked.length > shown.length || st['more' + key] ? h('button', { type: 'button', class: 'chip ghost', onclick: () => { st['more' + key] = !st['more' + key]; refresh(); } }, st['more' + key] ? 'たたむ' : 'ほか ' + (ranked.length - shown.length) + '件') : null));
     };
-    if (st.type === '支出') wrap.appendChild(chooser('支払い', st.from, m.wallets, (v) => { st.from = v; }, 'F'));
+    if (st.type === '支出') wrap.appendChild(chooser('支払い', st.from, m.wallets, (v) => { st.from = v; st.fromPicked = true; }, 'F'));
     if (st.type === '支出' && st.cur !== 'USD' && m.w[st.from] && m.w[st.from].kind === '電子マネー') wrap.appendChild(chargeBlock(m));
     if (st.type === '収入') wrap.appendChild(chooser('入金先（カードへの返金はカードを選ぶ）', st.to, m.accounts.concat(m.cards), (v) => { st.to = v; }, 'T'));
     if (st.type === '振替') {
@@ -802,11 +835,16 @@
     }
 
     // メモ
-    const memo = h('input', { type: 'text', class: 'memo', placeholder: 'メモ（店名・内容）', value: st.memo, maxlength: '200', enterkeyhint: 'done', oninput: (e) => { st.memo = e.target.value; showSug(); } });
+    const fitWallet = () => {
+      if (st.type !== '支出' || st.fromPicked) return;
+      const w = walletForMemo(m, st.memo);
+      if (w && w !== st.from) { st.from = w; toast('支払いを「' + walletName(w) + '」にしました（メモ「' + st.memo.trim().slice(0, 12) + '」から）'); refresh(); }
+    };
+    const memo = h('input', { type: 'text', class: 'memo', placeholder: 'メモ（店名・内容）', value: st.memo, maxlength: '200', enterkeyhint: 'done', oninput: (e) => { st.memo = e.target.value; showSug(); }, onchange: fitWallet });
     const sug = h('div', { class: 'chips scroll sug' });
     const showSug = () => {
       clear(sug);
-      memoSuggest(m, st.type === '振替' ? '' : catId, st.memo).forEach((t) => sug.appendChild(h('button', { type: 'button', class: 'chip', onclick: () => { st.memo = t; memo.value = t; clear(sug); } }, t)));
+      memoSuggest(m, st.type === '振替' ? '' : catId, st.memo).forEach((t) => sug.appendChild(h('button', { type: 'button', class: 'chip', onclick: () => { st.memo = t; memo.value = t; clear(sug); fitWallet(); } }, t)));
     };
     showSug();
     wrap.appendChild(h('div', { class: 'field' }, memo, sug));
@@ -910,7 +948,8 @@
       const k = chargeKey(ew.id); prefs.charge[k] = Object.assign({}, prefs.charge[k], { on: true, from: src });
     }
     try { if (ch) put('tx', ch); put('tx', t); } catch (e) { if (ch) del('tx', ch.id); toast(e.message, { error: true }); return false; }
-    if (st.type === '支出') { prefs.walletByCat[t.category] = t.from; prefs.lastFrom = t.from; }
+    if (st.type === '支出') { prefs.walletByCat[t.category] = t.from; prefs.lastFrom = t.from; if (t.memo) learnMemoWallet(t.memo, t.from); }
+    st.fromPicked = false;
     if (st.type === '収入') prefs.lastIncomeTo = t.to;
     savePrefs();
     st.amount = ''; st.usd = ''; st.memo = ''; st.chargeEdited = false;
@@ -2155,6 +2194,22 @@
   /* ---------- この端末 ---------- */
   function devicePage(main) {
     setTitle('この端末の登録');
+    const log = store.get(UPD_LOG, []);
+    main.appendChild(card('新しい版の読み込み',
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: prefs.autoUpdate !== false, onchange: (e) => {
+        prefs.autoUpdate = e.target.checked; savePrefs(); updLog({ from: '', to: '', how: e.target.checked ? '自動読み込みをオン' : '自動読み込みをオフ' });
+        toast(e.target.checked ? '新しい版が出たら、自動で読み直します' : '自動で読み直すのをやめました（新しい版が出たら、お知らせだけ出します）'); refresh();
+      } }), h('span', null, '新しい版が出たら自動で読み直す')),
+      h('p', { class: 'note' }, '開いたとき・アプリに戻ったとき・開いている間は30分ごとに確かめます。入力の途中や送信中は待ってから読み直します。入れた内容は消えません。'),
+      h('div', { class: 'bd' }, h('span', null, '今の版'), h('span', null, VERSION_LABEL + '（' + APP_VERSION + '）')),
+      h('button', { type: 'button', class: 'wide', onclick: () => {
+        if (UPD.ready) return updReload('手動');
+        if (!UPD.reg) return toast('この環境では確かめられません（https で開いたときだけ動きます）', { error: true });
+        UPD.reg.update().then(() => toast(UPD.ready ? '新しい版を読み込みます' : '確かめました。新しい版があれば、取り込み次第読み直します')).catch(() => toast('確かめられませんでした（通信を確認してください）', { error: true }));
+      } }, '今すぐ新しい版を確かめる'),
+      h('div', { class: 'flabel' }, '更新の記録（この端末・最新20件）'),
+      log.length ? log.map((l) => h('div', { class: 'bd' }, h('span', null, l.at.slice(5, 16)), h('span', null, l.to ? l.from + ' → ' + l.to + '（' + l.how + '）' : l.how)))
+        : h('p', { class: 'note' }, 'まだありません')));
     main.appendChild(card(null,
       h('p', null, 'この端末は「' + (S.user || (cfg && cfg.n) || '') + '」として登録されています。'),
       h('p', { class: 'note' }, '家計のデータはGoogleスプレッドシートが正本です。この端末には、すぐ開けるように暗号化した写しを置いています。GitHubにはデータを置きません。'),
@@ -2409,7 +2464,7 @@
     setTitle('レシートの読み取り');
     const pr = p.parsed;
     if (!p.state) {
-      p.state = { store: pr.store, date: pr.date || m.today, total: pr.total || '', from: p.from || prefs.lastFrom || (m.wallets[0] || {}).id || '', learn: true,
+      p.state = { store: pr.store, date: pr.date || m.today, total: pr.total || '', from: p.from || walletForMemo(m, pr.store) || prefs.lastFrom || (m.wallets[0] || {}).id || '', learn: true,
         items: pr.items.map((it) => ({ name: it.name, price: it.price, category: it.category, auto: it.category, reduced: it.reduced })), dirty: false };
     }
     const S2 = p.state;
@@ -2492,7 +2547,7 @@
         S2.items.filter((it) => String(it.name || '').trim()).forEach((it) => put('items', { id: rid('it'), rcpt: rcpt, tx: one || txOfCat[it.category] || '',
           date: S2.date || m.today, store: memo, name: String(it.name).trim().slice(0, 100), price: Math.round(Number(it.price) || 0), category: it.category || '', reduced: !!it.reduced }));
         if (S2.learn) learnItems(S2.items, p.defaults);   // 分けても、まとめても、変えた分類を覚える
-        prefs.lastFrom = S2.from; savePrefs();
+        prefs.lastFrom = S2.from; if (S2.store) learnMemoWallet(S2.store, S2.from); savePrefs();
         R.guard = null;
         toast((oneLine ? '1件で登録しました（' : parts.length + '件に分けて登録しました（') + memo + '・品目 ' + S2.items.filter((it) => String(it.name || '').trim()).length + '件の内訳つき）');
         back();
@@ -2611,15 +2666,56 @@
   $('#status').addEventListener('click', () => { if (cfg && S.base) push('sync'); });
   setInterval(() => { if (S.base) refresh(true); }, 60000);   // 日付が変わったときなど
 
+  /* ---------- 新しい版の自動読み込み ----------
+   * GitHub に新しい版（sw.js の VERSION を変えたもの）を置くと、
+   *   ① 画面を開いたとき・アプリに戻ったとき・開いている間は30分ごとに、新しい版がないか確かめる
+   *   ② あれば裏で取り込み、取り込み終わったら画面を読み直す
+   * 入力の途中（保存していない内容がある）・送信中・ダイアログを開いている・文字を打っている間は待ち、終わってから読み直す。
+   * 入れたデータは読み直しの前にこの端末に保存するので消えない。
+   * 止める：歯車 → この端末の登録 →「新しい版が出たら自動で読み直す」を外す（外すと、お知らせだけ出す）。
+   * 記録：同じ画面に、版が変わった日時と、自動／手動を最新20件残す（この端末の中だけ）。 */
+  const UPD_LOG = 'kakeibo.updlog';
+  function updLog(e) { const l = store.get(UPD_LOG, []); l.unshift(Object.assign({ at: nowStr() }, e)); store.set(UPD_LOG, l.slice(0, 20)); }
+  (function () {
+    const last = store.get('kakeibo.lastVer', '');
+    if (last !== APP_VERSION) {
+      if (last) updLog({ from: last, to: APP_VERSION, how: store.get('kakeibo.updHow', '') || '開き直し' });
+      store.set('kakeibo.lastVer', APP_VERSION); store.del('kakeibo.updHow');
+    }
+  })();
+  const UPD = { ready: false, timer: null, reg: null, told: false };
+  function updBusy() {
+    const ae = document.activeElement;
+    return !!((R.guard && R.guard.dirty && R.guard.dirty()) || S.inflight || ($('#layer') && $('#layer').childElementCount) ||
+      (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) || S.mode === 'ocr');
+  }
+  async function updReload(how) {
+    clearTimeout(S.persistT);
+    try { await Vault.save({ v: 2, rev: S.rev, base: S.base, ops: S.ops, user: S.user, lastSync: S.lastSync }); } catch (e) { /* noop */ }
+    store.set('kakeibo.updHow', how);
+    location.reload();
+  }
+  function updTry() {
+    if (!UPD.ready) return;
+    clearTimeout(UPD.timer);
+    if (prefs.autoUpdate === false) {
+      if (!UPD.told) { UPD.told = true; toast('新しい版があります', { action: { label: '読み直す', fn: () => updReload('手動') } }); }
+      return;
+    }
+    if (updBusy() || document.visibilityState !== 'visible') { UPD.timer = setTimeout(updTry, 4000); return; }
+    updReload('自動');
+  }
+  function updCheck() { if (UPD.reg && document.visibilityState === 'visible') UPD.reg.update().catch(() => { /* 電波がないときなど */ }); }
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    let hadCtl = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadCtl) { UPD.ready = true; updTry(); }   // 初めて入れたときは読み直さない
+      hadCtl = true;
+    });
     navigator.serviceWorker.register('sw.js').then((reg) => {
-      reg.addEventListener('updatefound', () => {
-        const nw = reg.installing;
-        if (!nw) return;
-        nw.addEventListener('statechange', () => {
-          if (nw.state === 'installed' && navigator.serviceWorker.controller) toast('新しい版があります。開き直すと反映されます', { long: true });
-        });
-      });
+      UPD.reg = reg;
+      setInterval(updCheck, 30 * 60000);
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { updCheck(); if (UPD.ready) updTry(); } });
     }).catch(() => { /* なくても動く */ });
   }
 
