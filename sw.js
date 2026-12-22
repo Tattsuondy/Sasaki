@@ -3,7 +3,7 @@
  * 画面のファイル（HTML・JS・CSS・アイコン）だけを端末に置きます。家計のデータはここでは扱いません。
  * 新しい版を GitHub に置いたら、下の VERSION を変えてください。VERSION が変わると、開いている画面は自動で読み直します（止め方は app.js の「新しい版の自動読み込み」）。
  */
-const VERSION = 'kakeibo-v3-2026-12-22a';
+const VERSION = 'kakeibo-v3-2026-12-22b';
 const FILES = ['./', './index.html', './app.js', './engine.js', './style.css', './manifest.webmanifest', './icon-180.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {

@@ -477,6 +477,7 @@ var Engine = (function () {
   // 全角を半角に、よくある読み違いを直す
   function normText(s) {
     return String(s || '').normalize('NFKC').replace(/[‐－―ー−]/g, (c) => (c === 'ー' ? c : '-')).replace(/[￥\\]/g, '¥').replace(/\r/g, '').replace(/\s*[↓↑→←⇩⬇]+\s*$/gm, '')
+      .replace(/([合小])(\s*)言\s*十/g, '$1$2計')   // 太字の「合計」「小計」が「合言十」「小言十」と読まれる
       // 文字認識のよくある読み違い：「¥」→「半・Y・羊」、「2,715」→「2.715」「2, 715」、数字の中の O・l
       .replace(/(^|[\s:：])[半羊Y](?=\s*\d)/g, '$1¥')
       .replace(/(\d)\s*[.,]\s*(\d{3})(?!\d)/g, '$1,$2')
@@ -552,7 +553,7 @@ var Engine = (function () {
     return Object.keys(cands).map((k) => cands[k]).sort((a, b) => b.score - a.score || b.value - a.value).slice(0, 6);
   }
   // 品目の行ではないもの（店の案内・支払い・税の内訳など）
-  const SKIP = /(の商品です|^[A-ZＡ-Ｚ]\s*[:：]\s*\d+\s*個|^(?:数\s*量|単\s*価|売\s*上)(?:\s|$)|様\s*$|[X*＊×]{4,}\d{2,4}|通番|まとめ売り\s*\d+\s*個以上|\d+\s*個以上\s*1\s*個|合計|小計|総計|お買上|お買い上げ|お預|預り|預かり|釣|おつり|お釣|消費税|税額|税抜|税込|内税|外税|課税|税率\s*\d|\d+(?:\.\d)?%\s*対象|対象額|対象割引|[都道府県].*[市区町村郡]|[市区町村].*\d+-\d+|ポイント|点数|クレジット|電子マネー|PayPay|nanaco|WAON|Suica|残高|支払|現金|領収|レジ(?!袋)|担当|TEL|電話|☎|No[.\-:：]|伝票|会員|ありがとう|株式会社|〒|登録番号|値引前|お取替|返品|保管|募集|アプリ|検索|通販|ご案内|発行者|取引|店内|持帰|テイクアウト|^[-=*_~\s]+$)/i;
+  const SKIP = /(商品代金|値引合計|割引合計|の商品です|^[A-ZＡ-Ｚ]\s*[:：]\s*\d+\s*個|^(?:数\s*量|単\s*価|売\s*上)(?:\s|$)|様\s*$|[X*＊×]{4,}\d{2,4}|通番|まとめ売り\s*\d+\s*個以上|\d+\s*個以上\s*1\s*個|合計|小計|総計|お買上|お買い上げ|お預|預り|預かり|釣|おつり|お釣|消費税|税額|税抜|税込|内税|外税|課税|税率\s*\d|\d+(?:\.\d)?%\s*対象|対象額|対象割引|[都道府県].*[市区町村郡]|[市区町村].*\d+-\d+|ポイント|点数|クレジット|電子マネー|PayPay|nanaco|WAON|Suica|残高|支払|現金|領収|レジ(?!袋)|担当|TEL|電話|☎|No[.\-:：]|伝票|会員|ありがとう|株式会社|〒|登録番号|値引前|お取替|返品|保管|募集|アプリ|検索|通販|ご案内|発行者|取引|店内|持帰|テイクアウト|^[-=*_~\s]+$)/i;
   // 「品名 … 金額」の金額の部分。金額の前の「*」「※」（軽減税率の印）や、後ろの「※」「外」「J」などの印も受け付ける
   const PRICE = /[*※＊]?\s*(-?\s*¥?\s*\d{1,3}(?:,\d{3})+|-?\s*¥?\s*\d{1,6})\s*円?\s*([※*＊軽外内JＪ]|\(軽\)|\(8%\)|\(10%\))?\s*$/;
   // 数量の行：「(¥154 X 3個)」「(@100 × 2個)」「(2個¥100 × 1組)」「¥130 2個 ¥260」
@@ -602,7 +603,7 @@ var Engine = (function () {
     // 品目は、日付の行より下・小計より上にある。文字認識が「品名の列」と「金額の列」を別々に読むことがあるので、
     // 金額だけの行は小計より下も含めて順番に集めておき、余った品名と順番に組み合わせる
     const unpaired = [], priceOnly = [];
-    let afterTotal = false, pending = null, nameRun = 0, nextReduced = false, body = !out.date, pctDisc = null;
+    let afterTotal = false, pending = null, nameRun = 0, nextReduced = false, body = !out.date, pctDisc = null, lastPO = false;
     const push = (name, price, reduced) => {
       name = name.replace(/\s*[*※＊]?\s*[@¥]?\d[\d,]*\s*[(（]\s*\d+\s*(?:コ|個|点|本)\s*[)）]\s*$/, '')   // 「* 570 (2コ)」単価と個数
         .replace(/\s*[(（]\s*\d+\s*(?:コ|個|点|本)\s*[)）]\s*$/, '')                                     // 「(2コ)」
@@ -656,12 +657,16 @@ var Engine = (function () {
       if (!body) return;
       // 金額だけの行（小計より下も集める）
       const po = /^[*※＊]?\s*(-?\s*¥?\s*\d{1,3}(?:,\d{3})+|-?\s*¥?\s*\d{1,6})\s*円?\s*([※*＊軽外内JＪ])?\s*\)?$/.exec(raw);
-      if (po && !/^[#＃]?\s*\d{2,4}[+＋EＥ]?$/.test(raw) && !PHONE.test(raw)) {
+      // 数字だけの2〜4桁の行は、ふつうは売り場の番号。ただし、金額だけの行が続いているとき・品名だけの行が続いたあと（品名と金額の列が別々に読まれたとき）は金額
+      const bareNum = /^[1-9]\d{1,3}$/.test(raw) && (lastPO || (nameRun >= 2 && unpaired.length > priceOnly.length));
+      if (po && (bareNum || !/^[#＃]?\s*\d{2,4}[+＋EＥ]?$/.test(raw)) && !PHONE.test(raw)) {
         const v = Number(po[1].replace(/[\s¥,]/g, ''));
-        if (!afterTotal && pending && v > 0) { push(pending.name, v, pending.reduced || REDUCED.test(raw)); pending = null; nameRun = 0; return; }
+        if (!afterTotal && pending && v > 0 && !lastPO) { push(pending.name, v, pending.reduced || REDUCED.test(raw)); pending = null; nameRun = 0; return; }
         priceOnly.push({ price: v, reduced: REDUCED.test(raw) });
+        lastPO = true;
         return;
       }
+      lastPO = false;
       if (/(^|\s|\/)(小\s*計|合\s*計|お買上|お買い上げ|お会計)/.test(raw)) afterTotal = true;
       if (afterTotal) return;
       // 売り場の番号だけの行（「#030」「551+」）。「#」は軽減税率の印なので、次の品名に引き継ぐ
@@ -706,7 +711,11 @@ var Engine = (function () {
         // 「スタイルフリ-- ¥1,238」のように、品名の最後の「-」が金額の前にくっついているときは、マイナスではない
         if (price < 0 && m.index > 0 && /[^\s▲△]$/.test(l.slice(0, m.index + m[0].indexOf('-')))) { price = -price; name = (name + '-').trim(); }
         if (isDisc(name, price)) { applyDisc(out.items, name, price); pending = null; return; }   // 値引きは直前の品目から引く
-        if (name && push(name, price, reduced)) { pending = null; nameRun = 0; return; }
+        const glued = price > 0 && /[^\s\d¥*※＊,.\-]$/.test(l.slice(0, m.index)) && !/[¥*※＊]/.test(m[0]);
+        if (name && push(name, price, reduced)) {
+          if (glued) { out.items[out.items.length - 1].glued = l.replace(/\s+[JＪ]$/, ''); }
+          pending = null; nameRun = 0; return;
+        }
       }
       if (/[ぁ-んァ-ン一-龥A-Za-z]{2,}/.test(l) && !/\d{5,}/.test(l)) {
         const nm = l.replace(/\s+[JＪ]$/, '');
@@ -721,15 +730,14 @@ var Engine = (function () {
       }
       nameRun = 0;
     });
-    // 品名の列と金額の列が別々に読まれたとき：組み合わせ直す
-    const realUnpaired = unpaired.filter((u) => !out.items.some((it) => it.name === u.name.replace(/^[*※＊☆★\s]+/, '').trim()));
-    if (realUnpaired.length >= 1 && priceOnly.length >= 1) {
-      const rebuilt = [];
-      // 名前の列：インラインで読めた品目と、余った品名を元の順に並べる
-      const seq = [];
+    // 品名の列と金額の列が別々に読まれたとき：品名と、金額だけの行を、順番に組み合わせ直す
+    const pairCols = (items, unp) => {
+      const real = unp.filter((u) => !items.some((it) => it.name === u.name.replace(/^[*※＊☆★\s]+/, '').trim()));
+      if (!real.length || !priceOnly.length) return items;
+      const rebuilt = [], seq = [];
       let k = 0;
-      realUnpaired.forEach((u) => { while (k < u.after && k < out.items.length) { seq.push({ item: out.items[k] }); k++; } seq.push({ u: u }); });
-      while (k < out.items.length) { seq.push({ item: out.items[k] }); k++; }
+      real.forEach((u) => { while (k < u.after && k < items.length) { seq.push({ item: items[k] }); k++; } seq.push({ u: u }); });
+      while (k < items.length) { seq.push({ item: items[k] }); k++; }
       let pi = 0;
       seq.forEach((x) => {
         if (x.item) { rebuilt.push(Object.assign({}, x.item)); return; }
@@ -738,11 +746,23 @@ var Engine = (function () {
         if (x.u.disc || pr.price < 0) { applyDisc(rebuilt, x.u.name, pr.price); return; }
         if (pr.price > 0) rebuilt.push({ name: x.u.name, price: pr.price, reduced: x.u.reduced || pr.reduced });
       });
-      if (rebuilt.length > out.items.length) {
-        out.items = []; out.hasReduced = false;
-        rebuilt.forEach((r) => push(r.name, r.price, r.reduced));
-      }
+      return rebuilt.length > items.length ? rebuilt : items;
+    };
+    let chosen = pairCols(out.items, unpaired);
+    // 品名の最後にくっついた数字（「ハイボール350」）を金額として読んだ品目があるとき：
+    // 数字を品名の一部とみなして組み合わせ直した読み方も作り、合計とつじつまが合うほうを使う
+    if (out.items.some((it) => it.glued) && priceOnly.length) {
+      const keep = [], idxMap = [], unp2 = [];
+      out.items.forEach((it, i) => { idxMap[i] = keep.length; if (it.glued) unp2.push({ name: it.glued, reduced: it.reduced, disc: false, after: keep.length, g: 1 }); else keep.push(it); });
+      unpaired.forEach((u) => unp2.push(Object.assign({}, u, { after: u.after >= out.items.length ? keep.length : idxMap[u.after] })));
+      unp2.sort((x, y) => x.after - y.after || (y.g || 0) - (x.g || 0));
+      const alt = pairCols(keep, unp2);
+      const sumOf = (l) => l.reduce((t, it) => t + it.price, 0);
+      const fits = (l) => { const sm = sumOf(l); const c = totalCandidates(lines, sm)[0]; return c && sm > 0 && c.value >= sm && c.value <= Math.ceil(sm * 1.105) ? 1 : 0; };
+      if (alt.length >= chosen.length && fits(alt) > fits(chosen)) chosen = alt;
     }
+    if (chosen !== out.items) { out.items = []; out.hasReduced = false; chosen.forEach((r) => push(r.name, r.price, r.reduced)); }
+    out.items.forEach((it) => { delete it.glued; });
     const slipAmt = lines.map((l) => /^金\s*額\s*¥?\s*([\d,]+)\s*円?\s*$/.exec(l)).find(Boolean);
     if (slipAmt && /(領\s*収\s*証\s*書|払\s*込|納\s*付|納\s*入|振替口座)/.test(lines.join('\n'))) {
       const amt = Number(slipAmt[1].replace(/,/g, ''));
