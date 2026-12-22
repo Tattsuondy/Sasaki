@@ -7,8 +7,8 @@
 (() => {
   'use strict';
   const E = window.Engine;
-  const APP_VERSION = 'v3-2026-12-04b';
-  const VERSION_LABEL = 'V.612041506';   // 画面の版（V.6 ＋ 月日時分）。更新するたびに書き換える
+  const APP_VERSION = 'v3-2026-12-22a';
+  const VERSION_LABEL = 'V.612221650';   // 画面の版（V.6 ＋ 月日時分）。更新するたびに書き換える
 
   /* ================= 小さな道具 ================= */
   const $ = (s) => document.querySelector(s);
@@ -1796,6 +1796,7 @@
       item('🔄', '保存と同期', syncSummary(), () => push('sync')),
       item('📱', 'この端末の登録', (S.user || (cfg && cfg.n) || '') + 'として登録', () => push('device'))));
     main.appendChild(card('データ',
+      item('📥', 'CSVから記録を取り込む', '書き出したCSVや、まとめて作った記録を登録', () => { imp = null; push('import'); }),
       item('🩺', 'データの点検', issues.length ? (hi ? '確認したいもの ' + hi + '件・' : '') + '全部で ' + issues.length + '件' : 'おかしなところはありません', () => push('check'), hi ? hi + '件' : null)));
     main.appendChild(h('p', { class: 'note pad center' }, '家計簿 ' + VERSION_LABEL + '（' + APP_VERSION + '）'));
   }
@@ -2616,7 +2617,130 @@
     main.appendChild(h('button', { type: 'button', class: 'link center', onclick: () => push('edit', { table: 'todos', id: null }) }, '＋ 期限やメモをつけて追加'));
   }
 
-  const PAGES = { bill: billPage, cards: cardsPage, check: checkPage, receiptView: receiptViewPage, fare: farePage, receipt: receiptPage, todos: todosPage, account: accountPage, card: cardPage, table: tablePage, edit: editPage, opening: openingPage, bills: billsPage, display: displayPage, sync: syncPage, device: devicePage };
+  /* ---------- CSVから記録を取り込む ---------- */
+  // 書き出しと同じ形（日付,種類,金額,分類,出どころ,入れ先,メモ,入力者,精算）を読む。「レシート」列が同じ行は、1枚のレシートとしてまとめる
+  let imp = null;   // { rows, cmap, wmap, done }
+  const impKey = (s) => E.normText(String(s || '')).replace(/[\s・()（）]/g, '').toLowerCase();
+  function parseCsv(text) {
+    const rows = []; let row = [], cell = '', q = false;
+    text = String(text || '').replace(/^\uFEFF/, '');
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; continue; }
+      if (c === '"') q = true;
+      else if (c === ',') { row.push(cell); cell = ''; }
+      else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+      else cell += c;
+    }
+    if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+    return rows.filter((r) => r.some((x) => String(x).trim() !== ''));
+  }
+  function loadImport(text) {
+    const m = model();
+    const t = parseCsv(text);
+    if (t.length < 2) throw new Error('CSVの中身がありません。1行目に見出し、2行目から記録を入れてください。');
+    const head = t[0].map((x) => String(x).trim());
+    const col = (names) => head.findIndex((x) => names.indexOf(x) >= 0);
+    const ix = { date: col(['日付']), type: col(['種類']), amount: col(['金額', '金額（円）']), cat: col(['分類']), from: col(['出どころ', '支払い元', '支払い', '支払方法', '支払い方法']), to: col(['入れ先']),
+      memo: col(['メモ', 'お店']), user: col(['入力者']), settle: col(['精算']), rc: col(['レシート', 'レシートID']) };
+    if (ix.date < 0 || ix.amount < 0) throw new Error('1行目に「日付」と「金額」の見出しが必要です。');
+    const get = (r, k) => (ix[k] >= 0 ? String(r[ix[k]] === undefined ? '' : r[ix[k]]).replace(/^'/, '').trim() : '');
+    // 名前が同じものがなければ、片方がもう片方を含む口座が1つだけのときに選ぶ（「Suica」→「モバイルSuica」）
+    const near = (list, k, key) => { const hit = list.filter((x) => key(x) && (key(x).indexOf(k) >= 0 || k.indexOf(key(x)) >= 0)); return hit.length === 1 ? hit[0] : null; };
+    const findW = (n) => { const k = impKey(n); if (!k) return null; const live = m.walletsAll.filter((w) => w.active !== false); return live.find((w) => impKey(w.name) === k) || near(live, k, (w) => impKey(w.name)); };
+    const findCat = (n) => { const k = impKey(n); if (!k) return null; return m.categories.find((c) => impKey(c.name) === k) || near(m.categories, k, (c) => impKey(c.name)); };
+    const cmap = {}, wmap = {};
+    const rows = t.slice(1).map((r, i) => {
+      const x = { line: i + 2, date: E.toDateStr(get(r, 'date').replace(/[年月.]/g, '/').replace(/日/, '')) || '', type: get(r, 'type') || '支出',
+        amount: Number(get(r, 'amount').replace(/[¥,円\s]/g, '')), cat: get(r, 'cat'), from: get(r, 'from'), to: get(r, 'to'), memo: get(r, 'memo'),
+        user: E.WHO.indexOf(get(r, 'user')) >= 0 ? get(r, 'user') : (S.user || ''), settle: ['未精算', '精算済'].indexOf(get(r, 'settle')) >= 0 ? get(r, 'settle') : '', rc: get(r, 'rc') };
+      if (x.cat && !(x.cat in cmap)) { const c = findCat(x.cat); cmap[x.cat] = c ? c.id : ''; }
+      [x.from, x.to].forEach((n) => { if (n && !(n in wmap)) { const w = findW(n); wmap[n] = w ? w.id : ''; } });
+      if (x.type === '支出' && !x.from && !('' in wmap)) wmap[''] = '';
+      return x;
+    });
+    imp = { rows: rows, cmap: cmap, wmap: wmap, auto: { c: Object.assign({}, cmap), w: Object.assign({}, wmap) }, done: null };
+    checkImport();
+  }
+  /** 1行ずつ、登録できるかと二重登録の疑いを調べる */
+  function checkImport() {
+    const tx = data().tx || [];
+    imp.rows.forEach((x) => {
+      x.row = { id: x.row ? x.row.id : rid('t'), date: x.date, type: x.type, amount: x.amount, category: x.cat ? imp.cmap[x.cat] || '' : '',
+        from: x.type === '収入' || x.type === '残高合わせ' ? '' : (imp.wmap[x.from] || ''), to: x.type === '支出' ? '' : (imp.wmap[x.to] || ''),
+        memo: x.memo, user: x.user, settle: x.settle, ref: '', created: nowStr() };
+      const prevErr = x.err;
+      x.err = '';
+      try {
+        if (!x.date) throw new Error('日付が読めません。');
+        if (x.cat && !imp.cmap[x.cat]) throw new Error('分類「' + x.cat + '」をアプリの分類に合わせてください。');
+        E.clean('tx', x.row);
+      } catch (e) { x.err = e.message; }
+      x.dup = !x.err && tx.some((t) => t.date === x.row.date && Number(t.amount) === Number(x.row.amount) && t.type === x.row.type && (t.from || '') === (x.row.from || '') && (t.to || '') === (x.row.to || ''));
+      if (x.on === undefined || x.err || prevErr) x.on = !x.err && !x.dup;   // 名前を合わせて登録できるようになった行は、チェックを入れ直す
+    });
+  }
+  function importPage(main) {
+    const m = model();
+    setTitle('CSVから記録を取り込む');
+    if (imp && imp.done) {
+      main.appendChild(card(null, h('div', { class: 'check-box ok' }, h('strong', null, '✓ ' + imp.done.n + '件を登録しました'), h('span', null, '合計 ' + yen(imp.done.sum) + '。履歴で確かめられます。'))),
+        h('div', { class: 'form-acts pad' }, h('button', { type: 'button', onclick: () => { imp = null; refresh(); } }, '別のCSVを取り込む'), h('button', { type: 'button', class: 'primary', onclick: () => { imp = null; go('list'); } }, '履歴を見る')));
+      return;
+    }
+    const err = h('p', { class: 'err' });
+    const read = (text) => { try { loadImport(text); refresh(); } catch (e) { err.textContent = e.message; } };
+    const file = h('input', { type: 'file', accept: '.csv,text/csv,text/plain', onchange: (e) => {
+      const f = e.target.files && e.target.files[0]; e.target.value = '';
+      if (!f) return;
+      const fr = new FileReader(); fr.onload = () => read(String(fr.result || '')); fr.onerror = () => { err.textContent = 'ファイルを読めませんでした。'; }; fr.readAsText(f, 'utf-8');
+    } });
+    const paste = h('textarea', { rows: 4, placeholder: '日付,種類,金額,分類,出どころ,入れ先,メモ,入力者,精算,レシート\n2026-12-22,支出,1149,日用品,現金,,DCM 鎌ケ谷店,夫,,r1' });
+    main.appendChild(card(imp ? null : 'CSVを選ぶ',
+      imp ? null : h('p', { class: 'note' }, '「記録をCSVで書き出す」と同じ形のCSVを読み込みます。1行目は見出しです。種類・入れ先・入力者・精算・レシートは省略できます（種類を省くと「支出」）。「レシート」が同じ行は、1枚のレシートとして履歴に1行でまとまります。'),
+      fieldWrap(imp ? '別のCSVを選ぶ' : 'CSVファイル', file),
+      imp ? null : fieldWrap('または、CSVの文字を貼り付け', paste),
+      imp ? null : h('button', { type: 'button', onclick: () => read(paste.value) }, '貼り付けた文字を読む'), err));
+    if (!imp) return;
+    // 名前の合わせ込み（CSVの名前 → アプリの分類・口座）
+    const cNames = Object.keys(imp.cmap), wNames = Object.keys(imp.wmap);
+    const needC = cNames.filter((n) => !imp.auto.c[n]), needW = wNames.filter((n) => !imp.auto.w[n]);
+    if (needC.length || needW.length) {
+      main.appendChild(card('名前をアプリに合わせる',
+        h('p', { class: 'note' }, 'CSVの名前が、アプリの分類や口座の名前と一致しなかったものです。どれに当たるか選んでください。'),
+        needC.map((n) => fieldWrap('分類「' + n + '」', (() => { const s = h('select', { onchange: () => { imp.cmap[n] = s.value; checkImport(); refresh(); } }, h('option', { value: '' }, '（選ぶ）'), m.categories.map((c) => h('option', { value: c.id, selected: c.id === imp.cmap[n] ? 'selected' : null }, c.icon + ' ' + c.name))); return s; })())),
+        needW.map((n) => fieldWrap(n ? '支払い「' + n + '」' : '支払い（CSVで空欄の行）', (() => { const s = walletSelect(m.wallets, imp.wmap[n]); s.onchange = () => { imp.wmap[n] = s.value; checkImport(); refresh(); }; return s; })()))));
+    }
+    const rows = imp.rows, on = rows.filter((x) => x.on && !x.err);
+    const nErr = rows.filter((x) => x.err).length, nDup = rows.filter((x) => x.dup).length;
+    main.appendChild(card('取り込む記録（' + rows.length + '行）',
+      nErr ? h('p', { class: 'note' }, '⚠ ' + nErr + '行は、このままでは登録できません。理由を見て、上で名前を合わせてください。') : null,
+      nDup ? h('p', { class: 'note' }, '同じ日・同じ金額・同じ支払いの記録がすでにある行（' + nDup + '行）は、二重登録を防ぐためチェックを外しています。') : null,
+      rows.map((x) => {
+        const c = catOf(x.row.category);
+        const cb = h('input', { type: 'checkbox', checked: x.on ? 'checked' : null, disabled: x.err ? 'disabled' : null, onchange: () => { x.on = cb.checked; refresh(); } });
+        return h('label', { class: 'row imp-row' + (x.err ? ' imp-err' : '') }, cb,
+          h('span', { class: 'imp-main' }, h('span', { class: 't1' }, (x.date ? md(x.date) + ' ' : '') + (c ? c.icon + ' ' + c.name : (x.cat || '分類なし')) + '・' + (walletName(x.row.from || x.row.to) || x.from || '支払い未設定')),
+            h('span', { class: 't2' }, x.err ? '⚠ ' + x.err : (x.dup ? '同じ記録がすでにあります・' : '') + (x.memo || '') + (x.type !== '支出' ? '（' + x.type + '）' : ''))),
+          amountEl(x.type === '収入' ? x.amount : -x.amount));
+      })));
+    const sum = on.reduce((a, x) => a + (x.type === '収入' ? 0 : x.amount), 0);
+    main.appendChild(h('div', { class: 'form-acts pad' },
+      h('button', { type: 'button', onclick: () => { imp = null; refresh(); } }, 'やめる'),
+      h('button', { type: 'button', class: 'primary', disabled: on.length ? null : 'disabled', onclick: () => {
+        const ids = [], rc = {};
+        on.forEach((x) => {
+          const row = Object.assign({}, x.row, { created: nowStr() });
+          if (x.rc) row.rcpt = rc[x.rc] || (rc[x.rc] = rid('r'));
+          put('tx', row); ids.push(row.id);
+        });
+        imp.done = { n: ids.length, sum: sum };
+        refresh();
+        toast(ids.length + '件を登録しました', { undo: () => { ids.forEach((id) => del('tx', id)); imp = null; refresh(); } });
+      } }, on.length + '件を登録する（' + yen(sum) + '）')));
+  }
+
+  const PAGES = { import: importPage, bill: billPage, cards: cardsPage, check: checkPage, receiptView: receiptViewPage, fare: farePage, receipt: receiptPage, todos: todosPage, account: accountPage, card: cardPage, table: tablePage, edit: editPage, opening: openingPage, bills: billsPage, display: displayPage, sync: syncPage, device: devicePage };
 
   /* ================= 登録画面 ================= */
   function showSetup(msg) {
