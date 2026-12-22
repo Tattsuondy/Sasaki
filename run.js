@@ -1,0 +1,15 @@
+const eng=process.argv[2]||'../web/engine.js'; const E=require(eng);
+const cases=[...require('./レシート見本_2026-11-30_5枚.js'),...require('./レシート見本_2026-12-17_22.js').map(c=>Object.assign({today:'2026-12-22'},c))];
+let ok=0;
+cases.forEach(c=>{ const p=E.parseReceipt(c.text,c.today); const e=c.exp, bad=[];
+  const sum=p.items.reduce((a,i)=>a+i.price,0);
+  if(e.total!==undefined&&p.total!==e.total) bad.push('合計 '+p.total+'≠'+e.total);
+  if(e.sum!==undefined&&sum!==e.sum) bad.push('品目計 '+sum+'≠'+e.sum);
+  if(e.n!==undefined&&p.items.length!==e.n) bad.push('品目数 '+p.items.length+'≠'+e.n);
+  if(e.r10!==undefined&&(!p.rates||p.rates[10]!==e.r10)) bad.push('10% '+JSON.stringify(p.rates)+'≠'+e.r10);
+  if(e.r8!==undefined&&e.r8>0&&(!p.rates||p.rates[8]!==e.r8)) bad.push('8% '+JSON.stringify(p.rates)+'≠'+e.r8);
+  if(e.date&&p.date!==e.date) bad.push('日付 '+p.date);
+  (e.names||[]).forEach(n=>{ if(!p.items.some(i=>i.name===n)) bad.push('品名なし:'+n); });
+  if(bad.length) console.log('✗',c.name,'\n   ',bad.join(' / '),'\n    品目:',p.items.map(i=>i.name+'='+i.price).join(', ')); else ok++;
+});
+console.log(ok+'/'+cases.length+' OK');

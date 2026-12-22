@@ -441,3 +441,11 @@ button[disabled] { opacity: .45; pointer-events: none; }
 .charge-calc.neg strong { color: var(--neg); }
 .charge-row .mini-amt { flex: 0 0 7rem; width: 7rem !important; }
 .charge-row select { width: auto; }
+
+/* CSVの取り込み */
+.imp-row { align-items: center; cursor: pointer; }
+.imp-row input[type=checkbox] { width: 1.3rem; height: 1.3rem; flex-shrink: 0; }
+.imp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.imp-main .t1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imp-main .t2 { font-size: 0.82rem; color: var(--muted); }
+.imp-err .t2 { color: var(--warn); }

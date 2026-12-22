@@ -560,7 +560,7 @@ var Engine = (function () {
   // 数量が先に来る行：「2コX単118 ¥236」「2個×@118 236」「3点 x 単価100 ¥300」
   const QTY2 = /^[(（]?\s*\d+\s*(?:個|コ|ｺ|点|本|袋|枚|ケ|組)\s*[xX×*]\s*(?:単価?|@|¥)?\s*[\d,]+\s*円?\s*[)）]?(?:\s*¥?\s*([\d,]+))?\s*$/;
   // 売り場・部門の番号（「551+」「#010」「100E」など）
-  const DEPT = /^([#＃])?\s*\d{2,4}(?:[+＋]\s*|[EＥ]\s+|[※*＊]\s*|\s+)/;
+  const DEPT = /^([#＃])?\s*(?:\d{2,4}(?:[+＋]\s*|[EＥ]\s+|[※*＊]\s*|\s+)|\d{5,6}\s*[※*＊]\s*)/;
   const REDUCED = /([※*＊]|\(軽|（軽|\(8%\)|軽減)/;
   // 品目ではない行：電話番号・店名・住所・登録番号・レシート番号など（読み違いも含めて広く見る）
   const PHONE = /(?:^|[^\d])\(?0\d{1,4}\)?\s*[-‐ー－−~〜.\s]\s*\d{1,4}\s*[-‐ー－−~〜.\s]\s*\d{3,4}(?!\d)/;
@@ -594,7 +594,7 @@ var Engine = (function () {
       .filter((l) => l && !NOISE.test(l) && !/(20\d{2}|令和)\s*[年\/]/.test(l) && l.replace(/[\d\s¥,.:\-\/()]/g, '').length >= 2);
     let bi = head.findIndex((l) => /店\s*$|店\s|店舗/.test(l));
     let branch = bi >= 0 ? head[bi] : '';
-    if (branch && bi > 0 && /^.{1,3}店$/.test(branch)) { branch = head[bi - 1] + branch; bi--; }   // 「…鎌ケ」「谷店」と2行に分かれたとき
+    if (branch && bi > 0 && /^.{1,3}店$/.test(branch) && !/^[A-Za-z][A-Za-z\s.&'-]+$/.test(head[bi - 1])) { branch = head[bi - 1] + branch; bi--; }   // 「…鎌ケ」「谷店」と2行に分かれたとき
     const brand = head.find((l, i) => i !== bi && i < (bi < 0 ? 99 : bi) + 1 && !/店\s*$/.test(l) && !/\d{4}/.test(l)) || '';
     out.store = (branch && branch.length >= 9 ? branch : brand && branch && branch.indexOf(brand) < 0 ? brand + ' ' + branch : (branch || brand)).slice(0, 40);
 
@@ -602,13 +602,14 @@ var Engine = (function () {
     // 品目は、日付の行より下・小計より上にある。文字認識が「品名の列」と「金額の列」を別々に読むことがあるので、
     // 金額だけの行は小計より下も含めて順番に集めておき、余った品名と順番に組み合わせる
     const unpaired = [], priceOnly = [];
-    let afterTotal = false, pending = null, nameRun = 0, nextReduced = false, body = !out.date;
+    let afterTotal = false, pending = null, nameRun = 0, nextReduced = false, body = !out.date, pctDisc = null;
     const push = (name, price, reduced) => {
       name = name.replace(/\s*[*※＊]?\s*[@¥]?\d[\d,]*\s*[(（]\s*\d+\s*(?:コ|個|点|本)\s*[)）]\s*$/, '')   // 「* 570 (2コ)」単価と個数
         .replace(/\s*[(（]\s*\d+\s*(?:コ|個|点|本)\s*[)）]\s*$/, '')                                     // 「(2コ)」
+        .replace(/\s+\d+\s*(?:コ|個|ｺ|点)\s*[xX×]\s*(?:単価?|@)?\s*[\d,]+$/, '')                     // 「2コX単279」
         .replace(/\s+特$/, '')
         .replace(/\s+P\d{2}$/, '')                                                                        // 給油機の番号                                                                              // ドラッグストアの「特」（特価）の印
-        .replace(/[¥*※＊\s]+$/, '').replace(/^[*※＊☆★\s]+/, '').trim();
+        .replace(/[¥*※＊\s]+$/, '').replace(/^[*※＊☆★◎○●◆◇■□▲△\s]+/, '').trim();
       if (/^[(（][^)）]*$/.test(name)) name = name.slice(1);                       // 閉じかっこのない「(」
       else if (/^[(（].*[)）]$/.test(name) && !/[(（]/.test(name.slice(1, -1))) name = name.slice(1, -1);   // 全体を囲む「( )」
       name = name.trim().slice(0, 40);
@@ -622,7 +623,7 @@ var Engine = (function () {
       return true;
     };
     // 値引き・割引・ミックスマッチ（まとめ買い・セット割）の行
-    const isDisc = (n, price) => /(値引|割引|引き|クーポン|OFF|▲|ﾈﾋﾞｷ)/i.test(n) || (price < 0 && /(ミックスマッチ|ﾐｯｸｽ|MM|まとめ|セット|よりどり|お得|サービス)/i.test(n));
+    const isDisc = (n, price) => /(値引|割引|引き|クーポン|OFF|ﾈﾋﾞｷ)/i.test(n) || /[▲△]\s*(?:[-−\d¥]|$)/.test(n) || (price < 0 && /(ミックスマッチ|ﾐｯｸｽ|MM|まとめ|セット|よりどり|お得|サービス)/i.test(n));
     // 金額のない「20%」だけの値引き行は、直前の品目の値段から計算する
     const applyDisc = (list, n, price) => {
       if (!list.length) return;
@@ -666,6 +667,15 @@ var Engine = (function () {
       // 売り場の番号だけの行（「#030」「551+」）。「#」は軽減税率の印なので、次の品名に引き継ぐ
       const dOnly = /^([#＃])?\s*\d{2,4}[+＋EＥ]?$/.exec(raw);
       if (dOnly) { nextReduced = !!dOnly[1]; return; }
+      // 数量つきの値引きの行「2コX単-56 -112」：直前の品目から引く（すぐ上の「割引A 20%」だけの行は、ここで金額が決まるので捨てる）
+      const nq = /^[(（]?\s*\d+\s*(?:個|コ|ｺ|点|本|袋|枚)\s*[xX×*]\s*(?:単価?|@)?\s*[-−]\s*[\d,]+\s*[)）]?\s*[-−▲]\s*¥?\s*([\d,]+)\s*$/.exec(raw);
+      if (nq && out.items.length) {
+        const u = unpaired[unpaired.length - 1];
+        if (u && u.disc && u.after === out.items.length) unpaired.pop();
+        if (pctDisc && pctDisc.it === out.items[out.items.length - 1]) pctDisc.it.price += pctDisc.amt;   // 「割引A 20%」で先に引いた分を戻して、金額どおりに引き直す
+        pctDisc = null;
+        applyDisc(out.items, '値引', -Number(nq[1].replace(/,/g, ''))); pending = null; nameRun = 0; return;
+      }
       // 数量の行
       const q = QTY.exec(raw) || QTY2.exec(raw);
       if (q) {
@@ -676,7 +686,9 @@ var Engine = (function () {
       if (dm && out.items.length && !/(対象|値引前|合計|小計)/.test(raw) && (/(値引|割引|引き|ﾈﾋﾞｷ|ﾜﾘﾋﾞｷ|クーポン|ｸｰﾎﾟﾝ)/.test(raw) || /^\d{1,2}\s*%\s*$/.test(raw.slice(0, dm.index).trim()))) {
         applyDisc(out.items, raw.slice(0, dm.index).trim(), -Number(dm[1].replace(/,/g, ''))); pending = null; nameRun = 0; return;
       }
-      if (SKIP.test(raw) || notItem(raw, out.store)) { pending = null; return; }
+      // 「230202*ジャパンミート 厚揚げ」のように売り場番号が付いた行は品目なので、店名の文字が入っていても品目として読む
+      const coded = /^\d{5,6}\s*[※*＊]\s*\S/.test(raw);
+      if (SKIP.test(raw) || notItem(raw, coded ? '' : out.store)) { pending = null; return; }
       const dept = DEPT.exec(raw);
       const reduced = nextReduced || !!(dept && dept[1]) || REDUCED.test(raw);
       nextReduced = false;
@@ -700,7 +712,10 @@ var Engine = (function () {
         const nm = l.replace(/\s+[JＪ]$/, '');
         nameRun++;
         pending = nameRun === 1 ? { name: nm, reduced: reduced } : null;
-        if (isDisc(nm, 0) && !priceOnly.length && out.items.length && !unpaired.length && /%/.test(nm)) { applyDisc(out.items, nm, 0); return; }   // 「▲値引 20%」だけで金額が読めなかった
+        if (isDisc(nm, 0) && !priceOnly.length && out.items.length && !unpaired.length && /%/.test(nm)) {
+          const it = out.items[out.items.length - 1], before = it.price;
+          applyDisc(out.items, nm, 0); pctDisc = { it: it, amt: before - it.price }; return;
+        }   // 「▲値引 20%」だけで金額が読めなかった
         unpaired.push({ name: nm, reduced: reduced, disc: isDisc(nm, 0), after: out.items.length });
         return;
       }
@@ -752,6 +767,8 @@ var Engine = (function () {
       if (!m && lines[i + 1] && /^[¥\s]*[\d,]+\s*円?$/.test(lines[i + 1])) m = /([\d,]+)/.exec(lines[i + 1]);
       if (m) out.subtotal = Number(m[1].replace(/,/g, ''));
     }
+    const exSub = lines.map((l) => /小\s*計\s*[(（]\s*税\s*抜\s*(8|10)\s*%\s*[)）]\s*¥?\s*([\d,]+)/.exec(l)).filter(Boolean);
+    if (out.subtotal === null && exSub.length >= 2) out.subtotal = exSub.reduce((a, m) => a + Number(m[2].replace(/,/g, '')), 0);
     if (out.subtotal === null) { const sc = out.candidates.find((c) => c.why.some((w) => /^小計(（列）)?$/.test(w))); out.subtotal = sc ? sc.value : null; }
     // 税率ごとの金額（「8%対象額」「10%対象」など）。合計と合えば、分類の分け方にそのまま使う
     const rate = { 8: null, 10: null }, base = { 8: null, 10: null }, tax = { 8: null, 10: null };
@@ -777,7 +794,7 @@ var Engine = (function () {
 
   // ルールに当たらないときに使う、よくある品名（ユーザーのルールが先に当たる）
   const BUILTIN = [
-    ['お酒', 'ビール,発泡酒,チューハイ,酎ハイ,ハイボール,サワー,ワイン,焼酎,日本酒,清酒,ウイスキー,ウィスキー,梅酒,リキュール,スーパードライ,一番搾り,黒ラベル,プレミアムモルツ,プレモル,金麦,のどごし,本麒麟,クリアアサヒ,淡麗,スタイルフリー,麦とホップ,ホワイトベルグ,ストロング,氷結,ほろよい,本搾り,こだわり酒場,角瓶,角ハイ,ブラックニッカ,トリス,鏡月,いいちこ,黒霧島,檸檬堂,ジムビーム,翠,レモンサワー,GFサワー,ハイネケン,コロナ,ヱビス,エビス,マッコリ,紹興酒'],
+    ['お酒', 'ビール,発泡酒,チューハイ,酎ハイ,ハイボール,サワー,ワイン,焼酎,日本酒,清酒,ウイスキー,ウィスキー,梅酒,リキュール,スーパードライ,一番搾り,黒ラベル,プレミアムモルツ,プレモル,金麦,のどごし,本麒麟,クリアアサヒ,淡麗,スタイルフリー,麦とホップ,ホワイトベルグ,ストロング,氷結,ほろよい,本搾り,こだわり酒場,角瓶,角ハイ,ブラックニッカ,トリス,鏡月,いいちこ,黒霧島,檸檬堂,ジムビーム,翠,レモンサワー,GFサワー,ハイネケン,コロナ,ヱビス,エビス,マッコリ,紹興酒,-196,イエローショット,ストロングゼロ'],
     ['子ども・学費', '学校徴収金,学校関係徴収金,給食費,学童,教材費,PTA,修学旅行'],
     ['車・ガソリン', 'ガソリン,レギュラー,ハイオク,軽油,洗車'],
     ['日用品', 'トイレット,ティッシュ,洗剤,柔軟剤,漂白,シャンプー,リンス,コンディショナー,ボディソープ,ハンドソープ,歯磨,ハミガキ,歯ブラシ,ラップ,アルミホイル,ゴミ袋,ポリ袋,キッチンペーパー,スポンジ,電池,マスク,綿棒,おむつ,オムツ,生理,消臭,芳香,殺虫,入浴剤,カミソリ,ウェット,除菌,ハンガー,収納,フック,テープ']
